@@ -1,11 +1,14 @@
 """Hybrid dense+sparse search over the embedded Qdrant index."""
 
+import threading
 from functools import lru_cache
 from typing import Any
 
 from qdrant_client import QdrantClient, models
 
 from arag.config import settings
+
+_embed_lock = threading.Lock()  # torch model is not thread-safe under parallel workers
 
 
 @lru_cache(maxsize=1)
@@ -37,7 +40,8 @@ def corpus_summary() -> str:
 
 def hybrid_search(query: str, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """RRF fusion of dense and sparse results; returns top rerank_top_n payloads."""
-    out = _embedder().encode([query], return_dense=True, return_sparse=True)
+    with _embed_lock:
+        out = _embedder().encode([query], return_dense=True, return_sparse=True)
     lexical = out["lexical_weights"][0]
     qfilter = (
         models.Filter(
