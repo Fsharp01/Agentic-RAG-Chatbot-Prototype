@@ -78,7 +78,9 @@ the validator decide. Own state schema; independently invocable (`run_rag`).
 ### Data & ingestion
 
 Offline pipeline (`make ingest`), separate from the serving graph: PDF → NFKC normalization
-→ section-aware chunking along 10-K Items → BGE-M3 dense+sparse → idempotent Qdrant upsert.
+→ table detection (each table appended as header-labeled rows so figures keep their year
+columns) → section-aware chunking along 10-K Items → BGE-M3 dense+sparse → idempotent
+Qdrant upsert.
 Corpus is **dynamic**: drop any 10-K PDF into `data/raw/` and re-run — company, ticker and
 fiscal year are parsed from the standardized cover page; prompts and UI read the filing list
 from the index. Automated acquisition (e.g. crawl4ai against EDGAR) is the scaling path,
@@ -100,26 +102,25 @@ Hard-won processing details (both silently degrade retrieval if missed):
 lookup, calculation, comparison, web fallback, qualitative. Gold numbers verified against
 the source filings. Run: `make eval`.
 
-**Result: 13/14 passed** (router accuracy 14/14). Iteration history is part of the
-methodology — the first run scored 10/14; failure analysis identified two root causes,
-each fixed and re-measured:
+**Result: 14/14 passed** (router accuracy 14/14). The iteration history is part of the
+methodology — three measured rounds, each driven by failure analysis of the previous:
 
-| Category | Run 1 | Run 2 | Fix applied |
-|---|---|---|---|
-| direct routing | 2/2 | 2/2 | — |
-| single-fact | 4/5 | 4/5 | see known limitation below |
-| calculation | 1/3 | **3/3** | worked table-example in extraction/synthesis prompts (abstract rules underperform concrete examples at 4B scale) |
-| comparison | 1/1 | 1/1 | — |
-| web fallback | 0/1 | **1/1** | router scoped to *any* company's financials; the validator decides corpus vs web |
-| qualitative | 2/2 | 2/2 | — |
+| Category | Run 1 | Run 2 | Run 3 | Fix applied |
+|---|---|---|---|---|
+| direct routing | 2/2 | 2/2 | 2/2 | — |
+| single-fact | 4/5 | 4/5 | **5/5** | table-aware extraction at ingestion (see below) |
+| calculation | 1/3 | 3/3 | **3/3** | run 2: worked table-example in prompts; run 3: required operand fields + numeric-line filtering (optional JSON fields get skipped by small models) |
+| comparison | 1/1 | 1/1 | 1/1 | — |
+| web fallback | 0/1 | **1/1** | 1/1 | router scoped to *any* company's financials; the validator decides corpus vs web |
+| qualitative | 2/2 | 2/2 | **2/2** | run 3 regression fixed by exposing filing period-ends to the synthesizer |
 
-**Known limitation (the 14th question).** "How much revenue did the iPhone generate in
-fiscal 2025?" — the figure sits in a flattened multi-year table row where column semantics
-are lost by plain text extraction. Run 1 answered with the *wrong year's* number; after the
-prompt fix, run 2 **honestly declines** ("evidence is insufficient") — an improvement in
-kind, since a refusal is recoverable and a silently wrong figure is not. The proper fix is
-table-aware extraction at ingestion (e.g. `pymupdf` `find_tables` → header-labeled markdown
-rows), listed as the top improvement.
+**The hardest failure class — flattened tables.** Multi-year figures live in table rows
+whose column headers (the years) are lost by plain text extraction; run 1 answered one such
+question with the *wrong year's* number. Run 2's prompt mitigation converted that to an
+honest refusal; the real fix landed in run 3: ingestion detects tables (`pymupdf`
+`find_tables`) and appends each as header-labeled rows (`[table | columns: 2025 | 2024 |
+2023]` … `Total revenues | 94,827 | 97,690 | 96,773`), so every chunk carries its year
+semantics. This also cut calculation latency ~2× by eliminating failed-extraction retries.
 
 Per-node observations from development (smoke tests):
 
@@ -135,24 +136,31 @@ Per-node observations from development (smoke tests):
 `make loadtest` — sequential closed-loop, 60 queries sampled from a representative pool,
 per-node time attribution from stream events. Results: `results/loadtest.json`.
 
-Measured on the dev machine (MacBook M4, 16 GB, host Ollama on Metal), 60 queries:
+Measured on the dev machine (MacBook M4, 16 GB, host Ollama on Metal), 60 queries. Run
+twice — before and after the table-extraction fix — because reliability fixes turned out
+to be the biggest performance lever:
 
-| Metric | Value |
-|---|---|
-| Wall clock / throughput | 25.1 min / 2.39 q·min⁻¹ |
-| Latency p50 / mean | **14.8 s** / 25.1 s |
-| Latency p95 / max | 73.2 s / 82.4 s |
-| Mean by category | direct 4.4 s · fact 14.2 s · qualitative 26.1 s · **calc 59.8 s** |
+| Metric | Before table fix | **Final** |
+|---|---|---|
+| Wall clock / throughput | 25.1 min / 2.39 q·min⁻¹ | **16.1 min / 3.73 q·min⁻¹** |
+| Latency p50 / mean | 14.8 s / 25.1 s | **13.2 s / 16.1 s** |
+| Latency p95 / max | 73.2 s / 82.4 s | **28.0 s / 31.4 s** |
+| Mean, calc questions | 59.8 s | **26.6 s** |
+| Mean, fact questions | 14.2 s | **11.5 s** |
 
-Per-node share of total time: `execute_step` **52.8 %** (contains the RAG subgraph's LLM
-grading and calculator operand extraction), synthesizer 15.7 %, validator 14.6 %, planner
-10.3 %, router 5.1 %, dispatcher ≈ 0 %.
+The p95 collapse (73 s → 28 s) is the headline: the old tail latency was failed
+calculator-extraction retry chains (extract → fail → remedial retrieval → re-extract);
+once chunks carried year-labeled table rows, extraction succeeds first-try and the retry
+chains disappeared. Reliability and latency were the same problem.
+
+Per-node share of total time (final run): `execute_step` **42.0 %** (contains the RAG
+subgraph's LLM grading and calculator operand extraction), synthesizer 18.6 %, planner
+16.3 %, validator 11.1 %, router 8.6 %, dispatcher ≈ 0 %.
 
 **Bottleneck.** The single Ollama instance serving all LLM calls sequentially. Retrieval
 (embed + hybrid search) is ~milliseconds and the pure-Python dispatcher is free — the
-latency profile is purely "number of LLM calls × sequential model server". That's why
-calc questions cost 4× a fact lookup (more calls in the chain), and why p95 is driven by
-validator-triggered retry chains. Concrete, measured optimizations:
+latency profile is purely "number of LLM calls × sequential model server". Concrete,
+measured optimizations:
 
 1. **Disable thinking mode for judgment calls** — already applied; measured 5.4× per-call
    speedup (16.6s → 3.1s) at equal task success on grading.
