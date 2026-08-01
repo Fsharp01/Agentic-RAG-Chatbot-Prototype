@@ -1,0 +1,27 @@
+# internal planning docs, not part of the submission
+docs/internal/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# corpus PDFs and the embedded qdrant index are committed on purpose:
+# clone-and-run reproducibility; `make ingest` rebuilds the index from data/raw/
+
+# env & editor
+.env
+.DS_Store
+.idea/
+.vscode/
+
+# run artifacts
+results/
+*.log
+
+# embedded qdrant runtime lock
+data/qdrant/.lock
