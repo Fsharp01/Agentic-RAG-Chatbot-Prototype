@@ -26,8 +26,6 @@ def score(q: dict, out: dict, took: float) -> dict:
         checks["number"] = q["number"] in _digits(answer)
     if q.get("must_contain"):
         checks["text"] = all(s.lower() in answer.lower() for s in q["must_contain"])
-    if q.get("uses_web"):
-        checks["web"] = any(r["action"] == "web_search" for r in out["step_results"])
     return {
         "id": q["id"],
         "category": q["category"],

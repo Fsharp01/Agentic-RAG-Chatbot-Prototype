@@ -10,7 +10,6 @@
   { "id": "calc-2", "category": "calc", "question": "By what percentage did Tesla's total revenues change from fiscal 2024 to fiscal 2025?", "route": "research", "number": "2.9" },
   { "id": "calc-3", "category": "calc", "question": "What share of Apple's fiscal 2025 total net sales came from the iPhone?", "route": "research", "number": "50" },
   { "id": "cmp-1", "category": "comparison", "question": "Which company had higher revenue in its latest fiscal year, Apple or Microsoft?", "route": "research", "must_contain": ["apple"] },
-  { "id": "web-1", "category": "web", "question": "What is NVIDIA's latest quarterly revenue?", "route": "research", "uses_web": true },
   { "id": "qual-1", "category": "qualitative", "question": "What risks does Tesla mention about its dependence on Elon Musk?", "route": "research", "must_contain": ["musk"] },
   { "id": "qual-2", "category": "qualitative", "question": "When did Microsoft's fiscal year 2026 end?", "route": "research", "must_contain": ["june"] }
 ]

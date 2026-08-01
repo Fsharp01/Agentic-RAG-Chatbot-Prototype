@@ -19,8 +19,8 @@ Why agentic RAG rather than plain RAG:
   trace that appears in the answer.
 - **Self-checking** — retrieved chunks are graded before use; insufficient retrieval triggers
   query rewriting; a validator judges the assembled evidence before synthesis.
-- **Fallbacks** — questions the corpus cannot answer route to web search, clearly labeled as
-  external and non-authoritative.
+- **Honest refusals** — questions the corpus cannot answer are declined explicitly, stating
+  what the knowledge base covers, instead of guessing.
 - **Maintainability** — every node is a plain function, independently testable; the RAG
   subgraph compiles and runs standalone (see per-node evaluation below).
 
@@ -35,7 +35,7 @@ START → router ──┤                                                      
                                        │           │                      │
                                        └────── dispatcher → validator → synthesizer
                                                     ↑           │
-                                                    └── Command: retry / web fallback
+                                                    └── Command: bounded retrieval retry
 ```
 
 - **router** — structured-output classification (`direct` | `research`); image presence is
@@ -50,10 +50,10 @@ START → router ──┤                                                      
 - **dispatcher** — two-phase execution: `calculate` steps run only after all retrievals have
   merged their evidence (dependency handling).
 - **validator** — LLM-as-judge verdict (`ok` | `bad` | `gap`) returned as a `Command`:
-  ok → synthesize; bad → remedial retrieval; gap → web-search step. Bounded by a retry
-  budget — the model votes, the graph decides.
+  ok → synthesize; bad → remedial retrieval; gap → honest refusal naming what the corpus
+  covers. Bounded by a retry budget — the model votes, the graph decides.
 - **synthesizer** — citation-forced answer: `[TICKER FY Item N]` for filings, `[CALC]` with
-  the formula for computed values, `[WEB url]` for external facts.
+  the formula for computed values.
 
 ### RAG subgraph (separate, callable, not counted above)
 
@@ -63,8 +63,13 @@ retrieve (hybrid dense+sparse, RRF fusion, metadata filters)
    → sufficient? return : rewrite query → retrieve   (bounded, max 2 rewrites)
 ```
 
-Pure retrieval: no web fallback inside — on failure it returns `sufficient=false` and lets
-the validator decide. Own state schema; independently invocable (`run_rag`).
+Pure retrieval: no fallback logic inside — on failure it returns `sufficient=false` and lets
+the validator decide.
+
+> **Descoped: web-search fallback.** A keyless web-search tool (validator `gap` verdict →
+> search step) was built and passed its eval case, but manual testing showed the 4B
+> gap-vs-bad judgment misfired often enough that the feature cost more trust than it added
+> capability — so it was removed. The `gap` verdict, its natural integration hook, remains. Own state schema; independently invocable (`run_rag`).
 
 ### Model & embedding choices
 
@@ -98,11 +103,11 @@ Hard-won processing details (both silently degrade retrieval if missed):
 
 ## Evaluation
 
-14-question eval set (`eval/questions.json`) across six categories: routing, single-fact
-lookup, calculation, comparison, web fallback, qualitative. Gold numbers verified against
+13-question eval set (`eval/questions.json`) across five categories: routing, single-fact
+lookup, calculation, comparison, qualitative. Gold numbers verified against
 the source filings. Run: `make eval`.
 
-**Result: 14/14 passed** (router accuracy 14/14). The iteration history is part of the
+**Result: 13/13 passed** (router accuracy 13/13). The iteration history is part of the
 methodology — three measured rounds, each driven by failure analysis of the previous:
 
 | Category | Run 1 | Run 2 | Run 3 | Fix applied |
@@ -111,7 +116,6 @@ methodology — three measured rounds, each driven by failure analysis of the pr
 | single-fact | 4/5 | 4/5 | **5/5** | table-aware extraction at ingestion (see below) |
 | calculation | 1/3 | 3/3 | **3/3** | run 2: worked table-example in prompts; run 3: required operand fields + numeric-line filtering (optional JSON fields get skipped by small models) |
 | comparison | 1/1 | 1/1 | 1/1 | — |
-| web fallback | 0/1 | **1/1** | 1/1 | router scoped to *any* company's financials; the validator decides corpus vs web |
 | qualitative | 2/2 | 2/2 | **2/2** | run 3 regression fixed by exposing filing period-ends to the synthesizer |
 
 **The hardest failure class — flattened tables.** Multi-year figures live in table rows
@@ -210,7 +214,6 @@ src/arag/
   rag.py         # RAG subgraph: retrieve → grade → rewrite loop
   graph.py       # main agent graph (router/planner/executor/validator/synthesizer)
   calculator.py  # deterministic financial math (formula traces)
-  web.py         # keyless web search fallback (ddgs)
   llm.py         # single Ollama chat model (thinking off, temp 0, pinned)
   evaluate.py    # eval runner
   loadtest.py    # load test runner

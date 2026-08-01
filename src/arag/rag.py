@@ -1,7 +1,7 @@
 """RAG subgraph: retrieve -> grade -> (rewrite -> retrieve)*, bounded by max_rewrites.
 
-Pure retrieval: no web fallback here. On failure it returns sufficient=False
-and lets the caller (main graph's validator) decide what to do.
+Pure retrieval: on failure it returns sufficient=False and lets the
+caller (main graph's validator) decide what to do.
 """
 
 from typing import Any, Literal

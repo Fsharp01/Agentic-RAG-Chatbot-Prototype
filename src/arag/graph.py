@@ -3,7 +3,7 @@
 router -> direct
        -> planner -> execute_step (parallel via Send) -> validator -> synthesizer
                             ^\_________________________________/
-                              remedial step (Command): retry or web fallback
+                              remedial step (Command): bounded retrieval retry
 """
 
 import operator
@@ -22,7 +22,6 @@ from arag.config import settings
 from arag.llm import llm
 from arag.rag import run_rag
 from arag.retrieval import corpus_summary
-from arag.web import web_search
 
 
 class AgentState(TypedDict):
@@ -71,23 +70,22 @@ class Plan(BaseModel):
 class Verdict(BaseModel):
     verdict: Literal["ok", "bad", "gap"] = Field(
         description="ok: evidence answers the question. bad: evidence off-target, retry "
-        "retrieval. gap: the reports genuinely lack this, needs web search."
+        "retrieval. gap: the reports genuinely cannot contain this — answer honestly."
     )
     missing: str | None = Field(
         default=None,
-        description="for bad/gap: a keyword search query for the missing fact — "
+        description="for bad: a keyword search query for the missing fact — "
         "never a sentence or request addressed to anyone",
     )
 
 
 ROUTER_PROMPT = """Classify the user message.
 
-'research': asks for facts or figures about ANY company's financials
-or reports — including companies outside the knowledge base ({corpus});
-the workflow has a web fallback for those. Also follow-ups to a report
+'research': asks for facts or figures from the reports in the
+knowledge base ({corpus}) — including follow-ups to a report
 discussion.
-'direct': greetings, questions about this assistant, or non-financial
-questions answerable without sources.
+'direct': greetings, questions about this assistant, or anything
+outside those reports.
 
 Conversation so far:
 {history}
@@ -155,10 +153,9 @@ VALIDATOR_PROMPT = """Judge whether the evidence can answer the question.
 
 'ok': it can. 'bad': the answer should be in the reports but retrieval
 came back off-target — give a better retrieval query in 'missing'.
-'gap': the reports cannot contain this — give a web search query in
-'missing'. The knowledge base holds ONLY these reports: {corpus}.
-Questions about any other company, or about events after these fiscal
-years, are always 'gap'.
+'gap': the reports cannot contain this (other company, or events after
+these fiscal years) — the answer will honestly say so. The knowledge
+base holds ONLY these reports: {corpus}.
 
 Question: {question}
 
@@ -167,9 +164,8 @@ Evidence summary:
 
 SYNTH_PROMPT = """Answer the question using the evidence below and the
 report list. Reports in the knowledge base: {corpus}.
-Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
-for web evidence (mark those facts as external, unverified against the
-filings), [CALC] for computed values — include the formula shown.
+Cite every figure: [TICKER FY2026 Item 7] for report evidence, [CALC]
+for computed values — include the formula shown.
 Write plain text and markdown only — never LaTeX, no backslash
 commands like \\text or \\times; write formulas as plain arithmetic,
 e.g. (32,185 / 331,839) * 100. Amounts are in millions of USD unless
@@ -285,9 +281,7 @@ def execute_step(payload: dict) -> dict:
     """Executes one plan step — the only place tools run. Spawned in parallel via Send."""
     step = payload["step"]
     action = step.get("action", "retrieve")
-    if action == "web_search":
-        result = {"docs": web_search(step["query"]), "sufficient": True}
-    elif action == "calculate":
+    if action == "calculate":
         evidence = payload.get("evidence", [])
         result = {**_run_calculate(step, evidence), "evidence_n": len(evidence)}
     else:
@@ -343,10 +337,10 @@ def validator(state: AgentState) -> Command[Literal["synthesizer", "execute_step
         corpus=corpus_summary(), question=_question(state), summary=summary
     )
     verdict = llm().with_structured_output(Verdict).invoke(prompt)
-    if verdict.verdict == "ok" or state["retry_count"] >= settings.max_replans:
+    if verdict.verdict != "bad" or state["retry_count"] >= settings.max_replans:
+        # ok -> synthesize; gap -> the synthesizer states honestly what the corpus covers
         return Command(goto="synthesizer")
-    action = "web_search" if verdict.verdict == "gap" else "retrieve"
-    step = {"action": action, "query": verdict.missing or _question(state)}
+    step = {"action": "retrieve", "query": verdict.missing or _question(state)}
     return Command(
         update={"retry_count": state["retry_count"] + 1, "plan": state["plan"] + [step]},
         goto=[Send("execute_step", {"step": step})],
@@ -354,8 +348,6 @@ def validator(state: AgentState) -> Command[Literal["synthesizer", "execute_step
 
 
 def _cite(d: dict) -> str:
-    if d.get("kind") == "web":
-        return f"[WEB {d['url']}] {d['title']}: {d['text']}"
     if d.get("kind") == "calc":
         return f"[CALC] {d['text']}"
     if d.get("kind") == "image":
@@ -367,7 +359,7 @@ def synthesizer(state: AgentState) -> dict:
     if not any(r["docs"] for r in state["step_results"]):
         text = (
             "I could not find evidence for this in the knowledge base "
-            f"({corpus_summary()}) or on the web, so I cannot answer it reliably."
+            f"({corpus_summary()}), so I cannot answer it reliably."
         )
         return {"messages": [AIMessage(content=text)], "final_answer": text}
     results = state["step_results"]
