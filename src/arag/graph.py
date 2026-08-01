@@ -70,7 +70,9 @@ class Verdict(BaseModel):
         "retrieval. gap: the reports genuinely lack this, needs web search."
     )
     missing: str | None = Field(
-        default=None, description="for bad/gap: a search query for what is missing"
+        default=None,
+        description="for bad/gap: a keyword search query for the missing fact — "
+        "never a sentence or request addressed to anyone",
     )
 
 
@@ -156,7 +158,8 @@ SYNTH_PROMPT = """Answer the question using ONLY the evidence below.
 Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
 for web evidence (mark those facts as external, unverified against the
 filings), [CALC] for computed values — include the formula shown.
-Amounts are in millions of USD unless stated otherwise. Evidence rows
+Write plain text and markdown only — never LaTeX. Amounts are in
+millions of USD unless stated otherwise. Evidence rows
 are flattened tables: columns run newest year first, so in
 "2025 Change 2024 ... iPhone $ A x% $ B", A belongs to 2025 and B to
 2024 — match each figure to its year before using it. If the evidence
@@ -225,10 +228,14 @@ def planner(state: AgentState) -> dict:
         question=question,
     )
     plan = llm().with_structured_output(Plan).invoke(prompt)
-    # small models sometimes emit degenerate steps (query == action name); drop them
-    steps = [
-        s.model_dump() for s in plan.steps[: settings.max_subtasks] if len(s.query.split()) >= 3
-    ]
+    # small models emit degenerate (query == action name) and duplicate steps; drop both
+    steps, seen = [], set()
+    for s in plan.steps:
+        key = (s.action, s.query.lower().strip())
+        if len(s.query.split()) >= 3 and key not in seen:
+            seen.add(key)
+            steps.append(s.model_dump())
+    steps = steps[: settings.max_subtasks]
     if not steps:
         steps = [
             {"action": "retrieve", "query": _question(state), "ticker": None, "fiscal_year": None}

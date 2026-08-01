@@ -19,7 +19,7 @@ class Settings(BaseSettings):
 
     max_rewrites: int = 2
     max_replans: int = 1
-    max_subtasks: int = 4
+    max_subtasks: int = 6
     request_timeout_s: float = 180.0
 
 

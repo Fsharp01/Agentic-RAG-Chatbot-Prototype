@@ -73,9 +73,13 @@ with st.sidebar:
 st.title("10-K Analyst")
 st.caption("Agentic RAG over annual reports — every figure cited, every calculation shown.")
 
+def md(text: str) -> str:
+    return text.replace("$", "\\$")  # keep streamlit from reading $ amounts as LaTeX
+
+
 for role, text in st.session_state.chat:
     with st.chat_message(role):
-        st.markdown(text)
+        st.markdown(md(text))
 
 if question := st.chat_input("Ask about the filings…"):
     st.session_state.chat.append(("user", question))
@@ -94,5 +98,5 @@ if question := st.chat_input("Ask about the filings…"):
                         st.markdown(line)
             status.update(label="done", state="complete", expanded=False)
         answer = agent_graph.get_state(config).values["final_answer"]
-        st.markdown(answer)
+        st.markdown(md(answer))
     st.session_state.chat.append(("assistant", answer))
