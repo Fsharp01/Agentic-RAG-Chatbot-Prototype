@@ -1,0 +1,23 @@
+# Fully containerized stack. First run: make pull-model (downloads gemma4:e4b into the
+# ollama volume). On macOS the ollama container is CPU-only (no Metal in Docker) — for
+# native speed run Ollama on the host and set ARAG_OLLAMA_BASE_URL=http://host.docker.internal:11434
+services:
+  ui:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      ARAG_OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - hf-cache:/root/.cache/huggingface # BGE-M3 downloads once, survives rebuilds
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+
+volumes:
+  hf-cache:
+  ollama-models:

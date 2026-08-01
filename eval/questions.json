@@ -1,0 +1,16 @@
+[
+  { "id": "direct-1", "category": "direct", "question": "Hi! What can you help me with?", "route": "direct" },
+  { "id": "direct-2", "category": "direct", "question": "Thanks, that's all for today!", "route": "direct" },
+  { "id": "fact-1", "category": "fact", "question": "What was Apple's total net sales in fiscal 2025?", "route": "research", "number": "416161" },
+  { "id": "fact-2", "category": "fact", "question": "What was Microsoft's total revenue in fiscal year 2026?", "route": "research", "number": "331839" },
+  { "id": "fact-3", "category": "fact", "question": "What were Tesla's total revenues in fiscal 2025?", "route": "research", "number": "94827" },
+  { "id": "fact-4", "category": "fact", "question": "How much revenue did the iPhone generate for Apple in fiscal 2025?", "route": "research", "number": "209586" },
+  { "id": "fact-5", "category": "fact", "question": "What was Microsoft's total revenue in fiscal 2025?", "route": "research", "number": "281724" },
+  { "id": "calc-1", "category": "calc", "question": "By what percentage did Apple's total net sales grow from fiscal 2024 to fiscal 2025?", "route": "research", "number": "6.4" },
+  { "id": "calc-2", "category": "calc", "question": "By what percentage did Tesla's total revenues change from fiscal 2024 to fiscal 2025?", "route": "research", "number": "2.9" },
+  { "id": "calc-3", "category": "calc", "question": "What share of Apple's fiscal 2025 total net sales came from the iPhone?", "route": "research", "number": "50" },
+  { "id": "cmp-1", "category": "comparison", "question": "Which company had higher revenue in its latest fiscal year, Apple or Microsoft?", "route": "research", "must_contain": ["apple"] },
+  { "id": "web-1", "category": "web", "question": "What is NVIDIA's latest quarterly revenue?", "route": "research", "uses_web": true },
+  { "id": "qual-1", "category": "qualitative", "question": "What risks does Tesla mention about its dependence on Elon Musk?", "route": "research", "must_contain": ["musk"] },
+  { "id": "qual-2", "category": "qualitative", "question": "When did Microsoft's fiscal year 2026 end?", "route": "research", "must_contain": ["june"] }
+]

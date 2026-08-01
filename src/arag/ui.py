@@ -46,7 +46,8 @@ def describe(node: str, data: dict) -> str | None:
         return f"**plan**\n{steps}"
     if node == "execute_step":
         r = data["step_results"][0]
-        return f"**{r['action']}** “{r['query'][:70]}” → {len(r['docs'])} docs, sufficient={r['sufficient']}"
+        outcome = f"{len(r['docs'])} docs, sufficient={r['sufficient']}"
+        return f"**{r['action']}** “{r['query'][:70]}” → {outcome}"
     if node == "read_image":
         return "**image** → extracted content added to evidence"
     if node == "validator":
