@@ -105,9 +105,11 @@ Each query must be self-contained (name the company and metric). Set
 ticker and fiscal_year filters only with values from the knowledge base
 list; omit them if unsure. For any arithmetic on retrieved figures
 (growth, change, ratio, margin, CAGR) add ONE 'calculate' step
-describing the computation — never compute numbers yourself. Resolve
-references like "it" or "that company" from the conversation. At most
-{max_steps} steps.
+describing the computation — never compute numbers yourself. If the
+content extracted from the user's image already contains every figure
+needed, plan NO retrieve steps — only the calculate step(s) over those
+figures. Resolve references like "it" or "that company" from the
+conversation. At most {max_steps} steps.
 
 Example — "By what percentage did Acme's revenue grow from fiscal 2023
 to fiscal 2024?" becomes:
@@ -154,7 +156,10 @@ SYNTH_PROMPT = """Answer the question using ONLY the evidence below.
 Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
 for web evidence (mark those facts as external, unverified against the
 filings), [CALC] for computed values — include the formula shown.
-Amounts are in millions of USD unless stated otherwise. If the evidence
+Amounts are in millions of USD unless stated otherwise. Evidence rows
+are flattened tables: columns run newest year first, so in
+"2025 Change 2024 ... iPhone $ A x% $ B", A belongs to 2025 and B to
+2024 — match each figure to its year before using it. If the evidence
 is insufficient, say so plainly — never guess numbers.
 
 Question: {question}

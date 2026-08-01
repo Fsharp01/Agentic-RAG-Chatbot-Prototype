@@ -13,5 +13,5 @@ COPY .streamlit ./.streamlit
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
 EXPOSE 8501
-CMD ["uv", "run", "streamlit", "run", "src/arag/ui.py", \
+CMD [".venv/bin/streamlit", "run", "src/arag/ui.py", \
      "--server.port=8501", "--server.address=0.0.0.0"]

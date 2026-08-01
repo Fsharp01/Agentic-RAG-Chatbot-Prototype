@@ -3,6 +3,9 @@
 eval:
 	uv run python -m arag.evaluate
 
+loadtest:
+	uv run python -m arag.loadtest 60
+
 up:
 	docker compose up --build -d
 

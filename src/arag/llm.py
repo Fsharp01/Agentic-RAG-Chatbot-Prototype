@@ -14,5 +14,5 @@ def llm() -> ChatOllama:
         temperature=0,
         reasoning=False,
         keep_alive="30m",
-        num_predict=512,
+        num_predict=1024,
     )
