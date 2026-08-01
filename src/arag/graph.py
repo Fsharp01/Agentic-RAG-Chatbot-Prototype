@@ -10,11 +10,13 @@ import operator
 from typing import Annotated, Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph, add_messages
-from langgraph.types import Command, Send
+from langgraph.types import Command, Overwrite, Send
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
+from arag.calculator import calculate
 from arag.config import settings
 from arag.llm import llm
 from arag.rag import run_rag
@@ -24,6 +26,7 @@ from arag.web import web_search
 
 class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
+    image: str | None  # base64, from the UI uploader
     route: str
     plan: list[dict[str, Any]]
     step_results: Annotated[list[dict[str, Any]], operator.add]
@@ -38,11 +41,23 @@ class Route(BaseModel):
 
 
 class Step(BaseModel):
-    query: str = Field(description="self-contained search query for one fact")
+    action: Literal["retrieve", "calculate"] = "retrieve"
+    query: str = Field(
+        description="retrieve: self-contained search query for one fact. "
+        "calculate: description of the computation and its inputs"
+    )
     ticker: str | None = Field(default=None, description="filter: ticker, only if identifiable")
     fiscal_year: int | None = Field(
         default=None, description="filter: a fiscal year listed in the knowledge base"
     )
+
+
+class Operands(BaseModel):
+    op: Literal["diff", "pct_change", "cagr", "margin", "ratio", "sum", "avg"]
+    a: float = Field(description="first operand (new value for pct_change, part for margin)")
+    b: float | None = Field(default=None, description="second operand (old value, total)")
+    years: int | None = Field(default=None, description="periods, cagr only")
+    note: str = Field(description="what a and b are, with units and source years")
 
 
 class Plan(BaseModel):
@@ -62,9 +77,13 @@ class Verdict(BaseModel):
 ROUTER_PROMPT = """Classify the user message.
 
 'research': asks for facts, figures or content from the financial
-reports in the knowledge base ({corpus}).
+reports in the knowledge base ({corpus}) — including follow-ups to a
+report discussion.
 'direct': greetings, questions about this assistant, or anything
 answerable without the reports.
+
+Conversation so far:
+{history}
 
 Message: {question}"""
 
@@ -73,18 +92,49 @@ base contains these reports: {corpus}. Answer briefly. If asked what
 you can do: you answer questions about these reports and back every
 figure with a citation.
 
+Conversation so far:
+{history}
+
 Message: {question}"""
 
-PLAN_PROMPT = """Break the question into retrieval steps for searching
-financial reports. Knowledge base: {corpus}.
+PLAN_PROMPT = """Break the question into steps. Knowledge base: {corpus}.
 
-Rules: one step per single fact needed. A simple question is exactly
-one step. Comparisons need one step per company and per year. Each
-query must be self-contained (name the company and metric). Set ticker
-and fiscal_year filters only with values from the knowledge base list;
-omit them if unsure. At most {max_steps} steps.
+Rules: one 'retrieve' step per single fact needed. A simple question is
+exactly one step. Comparisons need one step per company and per year.
+Each query must be self-contained (name the company and metric). Set
+ticker and fiscal_year filters only with values from the knowledge base
+list; omit them if unsure. For any arithmetic on retrieved figures
+(growth, change, ratio, margin, CAGR) add ONE 'calculate' step
+describing the computation — never compute numbers yourself. Resolve
+references like "it" or "that company" from the conversation. At most
+{max_steps} steps.
+
+Example — "By what percentage did Acme's revenue grow from fiscal 2023
+to fiscal 2024?" becomes:
+1. action=retrieve, query="Acme total revenue fiscal 2024", ticker="ACME", fiscal_year=2024
+2. action=retrieve, query="Acme total revenue fiscal 2023", ticker="ACME"
+3. action=calculate, query="percentage change of Acme total revenue from fiscal 2023 to fiscal 2024"
+
+Conversation so far:
+{history}
 
 Question: {question}"""
+
+READ_IMAGE_PROMPT = """Transcribe everything in this image that is
+relevant for financial analysis: tables as labeled rows with exact
+figures, units and periods; chart values if readable. Plain text,
+exact numbers only — no interpretation."""
+
+EXTRACT_PROMPT = """Extract the operands for this computation from the
+evidence. Amounts are in millions USD unless stated otherwise. Use
+exact figures from the evidence only. Pick the op literally: growth or
+change in percent -> pct_change (a=newer, b=older); share of total ->
+margin (a=part, b=total).
+
+Computation: {computation}
+
+Evidence:
+{evidence}"""
 
 VALIDATOR_PROMPT = """Judge whether the evidence can answer the question.
 
@@ -102,10 +152,10 @@ Evidence summary:
 
 SYNTH_PROMPT = """Answer the question using ONLY the evidence below.
 Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
-for web evidence — and mark web-sourced facts as external, unverified
-against the filings. Amounts are in millions of USD unless stated
-otherwise. If the evidence is insufficient, say so plainly — never
-guess numbers.
+for web evidence (mark those facts as external, unverified against the
+filings), [CALC] for computed values — include the formula shown.
+Amounts are in millions of USD unless stated otherwise. If the evidence
+is insufficient, say so plainly — never guess numbers.
 
 Question: {question}
 
@@ -117,53 +167,121 @@ def _question(state: AgentState) -> str:
     return state["messages"][-1].content
 
 
+def _history(state: AgentState, last: int = 6) -> str:
+    prior = state["messages"][:-1][-last:]
+    if not prior:
+        return "(new conversation)"
+    role = {"human": "user", "ai": "assistant"}
+    return "\n".join(f"{role.get(m.type, m.type)}: {m.content[:200]}" for m in prior)
+
+
 def router(state: AgentState) -> dict:
-    prompt = ROUTER_PROMPT.format(corpus=corpus_summary(), question=_question(state))
+    prompt = ROUTER_PROMPT.format(
+        corpus=corpus_summary(), history=_history(state), question=_question(state)
+    )
     verdict = llm().with_structured_output(Route).invoke(prompt)
     return {"route": verdict.route}
 
 
 def direct_answer(state: AgentState) -> dict:
-    prompt = DIRECT_PROMPT.format(corpus=corpus_summary(), question=_question(state))
+    prompt = DIRECT_PROMPT.format(
+        corpus=corpus_summary(), history=_history(state), question=_question(state)
+    )
     reply = llm().invoke(prompt)
     return {"messages": [reply], "final_answer": reply.content}
 
 
+def read_image(state: AgentState) -> dict:
+    """Gemma 4 vision: transcribe the uploaded screenshot into evidence."""
+    message = HumanMessage(
+        content=[
+            {"type": "text", "text": READ_IMAGE_PROMPT},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{state['image']}"}},
+        ]
+    )
+    extracted = llm().invoke([message]).content
+    doc = {"kind": "image", "text": extracted}
+    result = {"action": "read_image", "query": "user image", "docs": [doc], "sufficient": True}
+    return {"step_results": [result]}
+
+
 def planner(state: AgentState) -> dict:
+    question = _question(state)
+    image_docs = [
+        d for r in state["step_results"] if r["action"] == "read_image" for d in r["docs"]
+    ]
+    if image_docs:
+        context = "\n".join(d["text"] for d in image_docs)
+        question = f"{question}\n\nContent extracted from the user's image:\n{context}"
     prompt = PLAN_PROMPT.format(
-        corpus=corpus_summary(), max_steps=settings.max_subtasks, question=_question(state)
+        corpus=corpus_summary(),
+        max_steps=settings.max_subtasks,
+        history=_history(state),
+        question=question,
     )
     plan = llm().with_structured_output(Plan).invoke(prompt)
-    steps = [s.model_dump() for s in plan.steps[: settings.max_subtasks]]
-    return {"plan": steps or [{"query": _question(state), "ticker": None, "fiscal_year": None}]}
+    # small models sometimes emit degenerate steps (query == action name); drop them
+    steps = [
+        s.model_dump() for s in plan.steps[: settings.max_subtasks] if len(s.query.split()) >= 3
+    ]
+    if not steps:
+        steps = [
+            {"action": "retrieve", "query": _question(state), "ticker": None, "fiscal_year": None}
+        ]
+    return {"plan": steps}
+
+
+def _run_calculate(step: dict, evidence: list[dict]) -> dict:
+    blocks = "\n".join(_cite(d) for r in evidence for d in r["docs"])
+    prompt = EXTRACT_PROMPT.format(computation=step["query"], evidence=blocks or "(none)")
+    try:
+        ops = llm().with_structured_output(Operands).invoke(prompt)
+        calc = calculate(ops.op, ops.a, ops.b, ops.years)
+        doc = {"kind": "calc", "text": f"{ops.note}: {calc['formula']}", **calc}
+        return {"docs": [doc], "sufficient": True}
+    except ValueError as exc:
+        return {"docs": [], "sufficient": False, "error": str(exc)}
 
 
 def execute_step(payload: dict) -> dict:
     """Executes one plan step — the only place tools run. Spawned in parallel via Send."""
     step = payload["step"]
-    if step.get("action") == "web_search":
-        result = {
-            "action": "web_search",
-            "query": step["query"],
-            "query_used": step["query"],
-            "docs": web_search(step["query"]),
-            "sufficient": True,
-        }
+    action = step.get("action", "retrieve")
+    if action == "web_search":
+        result = {"docs": web_search(step["query"]), "sufficient": True}
+    elif action == "calculate":
+        result = _run_calculate(step, payload.get("evidence", []))
     else:
         filters = {k: step[k] for k in ("ticker", "fiscal_year") if step.get(k)}
         rag = run_rag(step["query"], filters or None)
         result = {
-            "action": "retrieve",
-            "query": step["query"],
             "query_used": rag["query_used"],
             "docs": rag["docs"],
             "sufficient": rag["sufficient"],
         }
-    return {"step_results": [result]}
+    return {"step_results": [{"action": action, "query": step["query"], **result}]}
 
 
-def fan_out(state: AgentState) -> list[Send]:
-    return [Send("execute_step", {"step": s}) for s in state["plan"]]
+def fan_out(state: AgentState) -> list[Send] | str:
+    phase1 = [s for s in state["plan"] if s.get("action", "retrieve") == "retrieve"]
+    if phase1:
+        return [Send("execute_step", {"step": s}) for s in phase1]
+    return "dispatcher"
+
+
+def dispatcher(state: AgentState) -> dict:
+    return {}
+
+
+def dispatch_next(state: AgentState) -> list[Send] | str:
+    """Phase 2: calculate steps run after all retrieves have merged their evidence."""
+    done = {r["query"] for r in state["step_results"]}
+    pending = [s for s in state["plan"] if s["action"] == "calculate" and s["query"] not in done]
+    if pending:
+        return [
+            Send("execute_step", {"step": s, "evidence": state["step_results"]}) for s in pending
+        ]
+    return "validator"
 
 
 def validator(state: AgentState) -> Command[Literal["synthesizer", "execute_step"]]:
@@ -189,6 +307,10 @@ def validator(state: AgentState) -> Command[Literal["synthesizer", "execute_step
 def _cite(d: dict) -> str:
     if d.get("kind") == "web":
         return f"[WEB {d['url']}] {d['title']}: {d['text']}"
+    if d.get("kind") == "calc":
+        return f"[CALC] {d['text']}"
+    if d.get("kind") == "image":
+        return f"[IMAGE] {d['text']}"
     return f"[{d['ticker']} FY{d['fiscal_year']} {d['section']}] {d['text']}"
 
 
@@ -199,9 +321,12 @@ def synthesizer(state: AgentState) -> dict:
             f"({corpus_summary()}) or on the web, so I cannot answer it reliably."
         )
         return {"messages": [AIMessage(content=text)], "final_answer": text}
+    results = state["step_results"]
+    if any(r["sufficient"] for r in results):
+        results = [r for r in results if r["sufficient"]]
     seen: set[str] = set()
     blocks = []
-    for r in state["step_results"]:
+    for r in results:
         chunks = []
         for d in r["docs"]:
             key = d["text"][:80]
@@ -217,6 +342,8 @@ def synthesizer(state: AgentState) -> dict:
 
 
 def after_router(state: AgentState) -> str:
+    if state["route"] == "research" and state.get("image"):
+        return "read_image"
     return state["route"]
 
 
@@ -224,27 +351,48 @@ agent_graph = (
     StateGraph(AgentState)
     .add_node("router", router)
     .add_node("direct", direct_answer)
+    .add_node("read_image", read_image)
     .add_node("planner", planner)
     .add_node("execute_step", execute_step)
+    .add_node("dispatcher", dispatcher)
     .add_node("validator", validator)
     .add_node("synthesizer", synthesizer)
     .add_edge(START, "router")
-    .add_conditional_edges("router", after_router, {"direct": "direct", "research": "planner"})
-    .add_conditional_edges("planner", fan_out, ["execute_step"])
-    .add_edge("execute_step", "validator")
+    .add_conditional_edges(
+        "router",
+        after_router,
+        {"direct": "direct", "research": "planner", "read_image": "read_image"},
+    )
+    .add_edge("read_image", "planner")
+    .add_conditional_edges("planner", fan_out, ["execute_step", "dispatcher"])
+    .add_edge("execute_step", "dispatcher")
+    .add_conditional_edges("dispatcher", dispatch_next, ["execute_step", "validator"])
     .add_edge("direct", END)
     .add_edge("synthesizer", END)
-    .compile()
+    .compile(checkpointer=InMemorySaver())
 )
 
 
-def run_agent(question: str) -> AgentState:
-    initial: AgentState = {
+def prepare_turn(
+    question: str, image: str | None = None, thread_id: str = "default"
+) -> tuple[dict, dict]:
+    """Turn input + config for a thread. Same thread_id -> the agent remembers prior turns."""
+    config = {"configurable": {"thread_id": thread_id}}
+    if agent_graph.get_state(config).values:
+        # reducer fields keep appending across turns; evidence is per-turn scratch
+        agent_graph.update_state(config, {"step_results": Overwrite([])})
+    turn: dict = {
         "messages": [HumanMessage(question)],
+        "image": image,
         "route": "",
         "plan": [],
         "step_results": [],
         "retry_count": 0,
         "final_answer": "",
     }
-    return agent_graph.invoke(initial)
+    return turn, config
+
+
+def run_agent(question: str, image: str | None = None, thread_id: str = "default") -> AgentState:
+    turn, config = prepare_turn(question, image, thread_id)
+    return agent_graph.invoke(turn, config)
