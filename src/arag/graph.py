@@ -158,7 +158,9 @@ SYNTH_PROMPT = """Answer the question using ONLY the evidence below.
 Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
 for web evidence (mark those facts as external, unverified against the
 filings), [CALC] for computed values — include the formula shown.
-Write plain text and markdown only — never LaTeX. Amounts are in
+Write plain text and markdown only — never LaTeX, no backslash
+commands like \\text or \\times; write formulas as plain arithmetic,
+e.g. (32,185 / 331,839) * 100. Amounts are in
 millions of USD unless stated otherwise. Evidence rows
 are flattened tables: columns run newest year first, so in
 "2025 Change 2024 ... iPhone $ A x% $ B", A belongs to 2025 and B to
@@ -262,7 +264,8 @@ def execute_step(payload: dict) -> dict:
     if action == "web_search":
         result = {"docs": web_search(step["query"]), "sufficient": True}
     elif action == "calculate":
-        result = _run_calculate(step, payload.get("evidence", []))
+        evidence = payload.get("evidence", [])
+        result = {**_run_calculate(step, evidence), "evidence_n": len(evidence)}
     else:
         filters = {k: step[k] for k in ("ticker", "fiscal_year") if step.get(k)}
         rag = run_rag(step["query"], filters or None)
@@ -286,13 +289,23 @@ def dispatcher(state: AgentState) -> dict:
 
 
 def dispatch_next(state: AgentState) -> list[Send] | str:
-    """Phase 2: calculate steps run after all retrieves have merged their evidence."""
-    done = {r["query"] for r in state["step_results"]}
-    pending = [s for s in state["plan"] if s["action"] == "calculate" and s["query"] not in done]
-    if pending:
-        return [
-            Send("execute_step", {"step": s, "evidence": state["step_results"]}) for s in pending
-        ]
+    """Phase 2: calculate steps run after all retrieves have merged their evidence.
+
+    A failed calculate is retried only after NEW evidence arrives (e.g. the validator's
+    remedial retrieval) — evidence growth is bounded, so this cannot loop.
+    """
+    results = state["step_results"]
+
+    def pending(step: dict) -> bool:
+        mine = [r for r in results if r["query"] == step["query"]]
+        if any(r["sufficient"] for r in mine):
+            return False
+        evidence_now = sum(1 for r in results if r["query"] != step["query"])
+        return not mine or mine[-1].get("evidence_n", 0) < evidence_now
+
+    todo = [s for s in state["plan"] if s["action"] == "calculate" and pending(s)]
+    if todo:
+        return [Send("execute_step", {"step": s, "evidence": results}) for s in todo]
     return "validator"
 
 

@@ -73,6 +73,7 @@ with st.sidebar:
 st.title("10-K Analyst")
 st.caption("Agentic RAG over annual reports — every figure cited, every calculation shown.")
 
+
 def md(text: str) -> str:
     return text.replace("$", "\\$")  # keep streamlit from reading $ amounts as LaTeX
 
