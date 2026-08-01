@@ -125,10 +125,13 @@ Conversation so far:
 
 Question: {question}"""
 
-READ_IMAGE_PROMPT = """Transcribe everything in this image that is
-relevant for financial analysis: tables as labeled rows with exact
-figures, units and periods; chart values if readable. Plain text,
-exact numbers only — no interpretation."""
+READ_IMAGE_PROMPT = """The user asks: {question}
+
+Describe and transcribe everything in this image relevant to that
+question, plus anything relevant for financial analysis: company or
+brand identity if visible (logos, headers, names), tables as labeled
+rows with exact figures, units and periods; chart values if readable.
+Plain text, exact values only — no interpretation."""
 
 EXTRACT_PROMPT = """Extract the operands for this computation from the
 evidence. Amounts are in millions USD unless stated otherwise. Use
@@ -212,7 +215,7 @@ def read_image(state: AgentState) -> dict:
     """Gemma 4 vision: transcribe the uploaded screenshot into evidence."""
     message = HumanMessage(
         content=[
-            {"type": "text", "text": READ_IMAGE_PROMPT},
+            {"type": "text", "text": READ_IMAGE_PROMPT.format(question=_question(state))},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{state['image']}"}},
         ]
     )
