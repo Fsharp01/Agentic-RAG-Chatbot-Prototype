@@ -100,7 +100,26 @@ Hard-won processing details (both silently degrade retrieval if missed):
 lookup, calculation, comparison, web fallback, qualitative. Gold numbers verified against
 the source filings. Run: `make eval`.
 
-<!-- EVAL_RESULTS -->
+**Result: 13/14 passed** (router accuracy 14/14). Iteration history is part of the
+methodology — the first run scored 10/14; failure analysis identified two root causes,
+each fixed and re-measured:
+
+| Category | Run 1 | Run 2 | Fix applied |
+|---|---|---|---|
+| direct routing | 2/2 | 2/2 | — |
+| single-fact | 4/5 | 4/5 | see known limitation below |
+| calculation | 1/3 | **3/3** | worked table-example in extraction/synthesis prompts (abstract rules underperform concrete examples at 4B scale) |
+| comparison | 1/1 | 1/1 | — |
+| web fallback | 0/1 | **1/1** | router scoped to *any* company's financials; the validator decides corpus vs web |
+| qualitative | 2/2 | 2/2 | — |
+
+**Known limitation (the 14th question).** "How much revenue did the iPhone generate in
+fiscal 2025?" — the figure sits in a flattened multi-year table row where column semantics
+are lost by plain text extraction. Run 1 answered with the *wrong year's* number; after the
+prompt fix, run 2 **honestly declines** ("evidence is insufficient") — an improvement in
+kind, since a refusal is recoverable and a silently wrong figure is not. The proper fix is
+table-aware extraction at ingestion (e.g. `pymupdf` `find_tables` → header-labeled markdown
+rows), listed as the top improvement.
 
 Per-node observations from development (smoke tests):
 
@@ -108,19 +127,32 @@ Per-node observations from development (smoke tests):
   landed a *better* chunk (the exact net-sales total).
 - The rewrite loop's bound was verified with a nonsense query: terminates at `rewrites=2`,
   `sufficient=false`, no hallucinated answer.
-- Known failure mode: flattened table rows invite column confusion (FY2024 read as FY2025);
-  mitigated with an explicit table-reading rule in the synthesis prompt (see eval results).
+- The self-correction loop was verified live: a failed calculation (missing operand) is
+  retried automatically after the validator's remedial retrieval supplies the evidence.
 
 ## Load test & bottleneck analysis
 
 `make loadtest` — sequential closed-loop, 60 queries sampled from a representative pool,
 per-node time attribution from stream events. Results: `results/loadtest.json`.
 
-<!-- LOADTEST_RESULTS -->
+Measured on the dev machine (MacBook M4, 16 GB, host Ollama on Metal), 60 queries:
+
+| Metric | Value |
+|---|---|
+| Wall clock / throughput | 25.1 min / 2.39 q·min⁻¹ |
+| Latency p50 / mean | **14.8 s** / 25.1 s |
+| Latency p95 / max | 73.2 s / 82.4 s |
+| Mean by category | direct 4.4 s · fact 14.2 s · qualitative 26.1 s · **calc 59.8 s** |
+
+Per-node share of total time: `execute_step` **52.8 %** (contains the RAG subgraph's LLM
+grading and calculator operand extraction), synthesizer 15.7 %, validator 14.6 %, planner
+10.3 %, router 5.1 %, dispatcher ≈ 0 %.
 
 **Bottleneck.** The single Ollama instance serving all LLM calls sequentially. Retrieval
-(embed + hybrid search) is ~milliseconds; virtually all latency is LLM prefill/decode, and
-parallel graph branches queue at the model server. Concrete, measured optimizations:
+(embed + hybrid search) is ~milliseconds and the pure-Python dispatcher is free — the
+latency profile is purely "number of LLM calls × sequential model server". That's why
+calc questions cost 4× a fact lookup (more calls in the chain), and why p95 is driven by
+validator-triggered retry chains. Concrete, measured optimizations:
 
 1. **Disable thinking mode for judgment calls** — already applied; measured 5.4× per-call
    speedup (16.6s → 3.1s) at equal task success on grading.
