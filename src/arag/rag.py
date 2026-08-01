@@ -4,15 +4,14 @@ Pure retrieval: no web fallback here. On failure it returns sufficient=False
 and lets the caller (main graph's validator) decide what to do.
 """
 
-from functools import lru_cache
 from typing import Any, Literal
 
-from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
 from arag.config import settings
+from arag.llm import llm
 from arag.retrieval import hybrid_search
 
 
@@ -56,19 +55,6 @@ or facts absent from the query. Always output a search query, even for
 unclear input — never ask for clarification."""
 
 
-@lru_cache(maxsize=1)
-def _llm() -> ChatOllama:
-    # reasoning=False: gemma4 thinking mode costs ~5x latency on quick judgment calls
-    return ChatOllama(
-        model=settings.llm_model,
-        base_url=settings.ollama_base_url,
-        temperature=0,
-        reasoning=False,
-        keep_alive="30m",
-        num_predict=512,
-    )
-
-
 def retrieve(state: RagState) -> dict:
     query = state.get("query_used") or state["query"]
     return {"query_used": query, "docs": hybrid_search(query, state.get("filters"))}
@@ -80,14 +66,14 @@ def grade(state: RagState) -> dict:
         for i, d in enumerate(state["docs"])
     )
     prompt = GRADE_PROMPT.format(query=state["query"], docs=docs_block)
-    verdict = _llm().with_structured_output(Grade).invoke(prompt)
+    verdict = llm().with_structured_output(Grade).invoke(prompt)
     kept = [state["docs"][i] for i in verdict.relevant if i < len(state["docs"])]
     return {"docs": kept, "sufficient": verdict.sufficient and bool(kept)}
 
 
 def rewrite(state: RagState) -> dict:
     prompt = REWRITE_PROMPT.format(query=state.get("query_used") or state["query"])
-    result = _llm().with_structured_output(Rewritten).invoke(prompt)
+    result = llm().with_structured_output(Rewritten).invoke(prompt)
     return {"query_used": result.query, "rewrites": state["rewrites"] + 1}
 
 
