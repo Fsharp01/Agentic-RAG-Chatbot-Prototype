@@ -7,4 +7,6 @@ textColor = "#1C2430"
 
 [server]
 headless = true
-runOnSave = true
+# runOnSave stays off: module reload would open a second embedded-qdrant client
+# against the same locked storage — restart the server after code changes instead
+runOnSave = false

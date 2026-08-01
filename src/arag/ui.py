@@ -14,7 +14,9 @@ st.markdown(
     """<style>
     @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@600&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono&display=swap');
     html, body, [class*="st-"] { font-family: 'IBM Plex Sans', sans-serif; }
-    [data-testid="stIconMaterial"] { font-family: 'Material Symbols Rounded' !important; }
+    [data-testid="stIconMaterial"], [data-testid^="stExpanderIcon"] {
+        font-family: 'Material Symbols Rounded' !important;
+    }
     h1 { font-family: 'IBM Plex Serif', serif; letter-spacing: -0.01em; }
     [data-testid="stChatMessage"] { border-left: 2px solid #E8E4DC; padding-left: 1rem; }
     [data-testid="stChatMessage"] p { font-variant-numeric: tabular-nums; }
@@ -102,7 +104,7 @@ if prompt := st.chat_input(
                     status.update(label=STEP_LABELS.get(node, node))
                     if line := describe(node, data or {}):
                         st.markdown(line)
-            status.update(label="done", state="complete", expanded=False)
+            status.update(label="done", state="complete")
         answer = agent_graph.get_state(config).values["final_answer"]
         st.markdown(md(answer))
     st.session_state.chat.append(("assistant", answer))
