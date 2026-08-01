@@ -78,11 +78,12 @@ class Verdict(BaseModel):
 
 ROUTER_PROMPT = """Classify the user message.
 
-'research': asks for facts, figures or content from the financial
-reports in the knowledge base ({corpus}) — including follow-ups to a
-report discussion.
-'direct': greetings, questions about this assistant, or anything
-answerable without the reports.
+'research': asks for facts or figures about ANY company's financials
+or reports — including companies outside the knowledge base ({corpus});
+the workflow has a web fallback for those. Also follow-ups to a report
+discussion.
+'direct': greetings, questions about this assistant, or non-financial
+questions answerable without sources.
 
 Conversation so far:
 {history}
@@ -131,9 +132,12 @@ exact numbers only — no interpretation."""
 
 EXTRACT_PROMPT = """Extract the operands for this computation from the
 evidence. Amounts are in millions USD unless stated otherwise. Use
-exact figures from the evidence only. Pick the op literally: growth or
-change in percent -> pct_change (a=newer, b=older); share of total ->
-margin (a=part, b=total).
+exact figures from the evidence only. Evidence rows are flattened
+tables, columns newest year first: "2025 Change 2024 Change 2023
+Widgets $ 111,222 4 % $ 105,000 2 % $ 98,000" means Widgets were
+111,222 in FY2025 and 105,000 in FY2024. Pick the op literally: growth
+or change in percent -> pct_change (a=newer, b=older); share of total
+-> margin (a=part, b=total).
 
 Computation: {computation}
 
@@ -160,12 +164,13 @@ for web evidence (mark those facts as external, unverified against the
 filings), [CALC] for computed values — include the formula shown.
 Write plain text and markdown only — never LaTeX, no backslash
 commands like \\text or \\times; write formulas as plain arithmetic,
-e.g. (32,185 / 331,839) * 100. Amounts are in
-millions of USD unless stated otherwise. Evidence rows
-are flattened tables: columns run newest year first, so in
-"2025 Change 2024 ... iPhone $ A x% $ B", A belongs to 2025 and B to
-2024 — match each figure to its year before using it. If the evidence
-is insufficient, say so plainly — never guess numbers.
+e.g. (32,185 / 331,839) * 100. Amounts are in millions of USD unless
+stated otherwise. Evidence rows are flattened tables whose columns run
+newest year first. Example: "2025 Change 2024 Change 2023 Widgets
+$ 111,222 4 % $ 105,000 2 % $ 98,000" means Widgets were 111,222 in
+FY2025, 105,000 in FY2024, 98,000 in FY2023 — match every figure to
+its year this way before using it. If the evidence is insufficient,
+say so plainly — never guess numbers.
 
 Question: {question}
 
