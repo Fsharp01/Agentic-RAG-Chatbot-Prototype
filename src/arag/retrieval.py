@@ -29,13 +29,19 @@ def corpus_summary() -> str:
     points, _ = _client().scroll(
         settings.qdrant_collection,
         limit=10_000,
-        with_payload=["company", "ticker", "fiscal_year"],
+        with_payload=["company", "ticker", "fiscal_year", "period_end"],
         with_vectors=False,
     )
     filings = {
-        (p.payload["company"], p.payload["ticker"], p.payload["fiscal_year"]) for p in points
+        (
+            p.payload["company"],
+            p.payload["ticker"],
+            p.payload["fiscal_year"],
+            p.payload["period_end"],
+        )
+        for p in points
     }
-    return "; ".join(f"{c} ({t}) FY{y}" for c, t, y in sorted(filings))
+    return "; ".join(f"{c} ({t}) FY{y} ended {e}" for c, t, y, e in sorted(filings))
 
 
 def hybrid_search(query: str, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:

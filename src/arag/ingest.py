@@ -39,6 +39,34 @@ def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text)
 
 
+def _table_text(table, fallback_header: str) -> str:
+    """Render a detected table as header-labeled rows."""
+    names = [n.strip() for n in (table.header.names or []) if n and n.strip()]
+    header = " | ".join(names) if table.header.external and len(names) >= 2 else fallback_header
+    lines = []
+    for row in table.extract():
+        cells = [str(c).strip() for c in row if c and str(c).strip() not in ("$", "%")]
+        if len(cells) >= 2:
+            lines.append(" | ".join(cells))
+    if not lines:
+        return ""
+    return f"[table | columns: {header}]\n" + "\n".join(lines)
+
+
+def _page_text(page) -> str:
+    """Full page text plus structured renderings of detected tables (append, never drop)."""
+    text = normalize(page.get_text())
+    tables = page.find_tables().tables
+    if not tables:
+        return text
+    year_line = next(
+        (ln for ln in text.splitlines() if len(re.findall(r"\b(?:19|20)\d{2}\b", ln)) >= 2),
+        "",
+    )
+    rendered = [_table_text(t, year_line) for t in tables]
+    return text + "\n" + "\n".join(r for r in rendered if r)
+
+
 def parse_cover(pdf_path: Path) -> dict[str, Any]:
     """Read filing metadata from the standardized 10-K cover page."""
     with pymupdf.open(pdf_path) as doc:
@@ -82,7 +110,7 @@ def extract_sections(pdf_path: Path) -> list[dict[str, Any]]:
 
     with pymupdf.open(pdf_path) as doc:
         for page_no, page in enumerate(doc, start=1):
-            for raw in normalize(page.get_text()).splitlines():
+            for raw in _page_text(page).splitlines():
                 line = raw.strip()
                 if not line or NOISE.match(line):
                     continue

@@ -87,9 +87,7 @@ if prompt := st.chat_input(
     "Ask about the filings…", accept_file=True, file_type=["png", "jpg", "jpeg"]
 ):
     question = prompt.text
-    image_b64 = (
-        base64.b64encode(prompt.files[0].getvalue()).decode() if prompt.files else None
-    )
+    image_b64 = base64.b64encode(prompt.files[0].getvalue()).decode() if prompt.files else None
     shown = question + (" 📎" if image_b64 else "")
     st.session_state.chat.append(("user", shown))
     with st.chat_message("user"):

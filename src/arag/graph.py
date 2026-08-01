@@ -7,6 +7,7 @@ router -> direct
 """
 
 import operator
+import re
 from typing import Annotated, Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -55,7 +56,10 @@ class Step(BaseModel):
 class Operands(BaseModel):
     op: Literal["diff", "pct_change", "cagr", "margin", "ratio", "sum", "avg"]
     a: float = Field(description="first operand (new value for pct_change, part for margin)")
-    b: float | None = Field(default=None, description="second operand (old value, total)")
+    b: float = Field(
+        description="second operand (old value for pct_change, total for margin) — "
+        "search the evidence for it; use 0 only if it is genuinely absent"
+    )
     years: int | None = Field(default=None, description="periods, cagr only")
     note: str = Field(description="what a and b are, with units and source years")
 
@@ -161,7 +165,8 @@ Question: {question}
 Evidence summary:
 {summary}"""
 
-SYNTH_PROMPT = """Answer the question using ONLY the evidence below.
+SYNTH_PROMPT = """Answer the question using the evidence below and the
+report list. Reports in the knowledge base: {corpus}.
 Cite every figure: [TICKER FY2026 Item 7] for report evidence, [WEB url]
 for web evidence (mark those facts as external, unverified against the
 filings), [CALC] for computed values — include the formula shown.
@@ -256,8 +261,17 @@ def planner(state: AgentState) -> dict:
 
 
 def _run_calculate(step: dict, evidence: list[dict]) -> dict:
-    blocks = "\n".join(_cite(d) for r in evidence for d in r["docs"])
-    prompt = EXTRACT_PROMPT.format(computation=step["query"], evidence=blocks or "(none)")
+    # numeric lines only: prose is noise for operand extraction at 4B scale
+    lines = [
+        line
+        for r in evidence
+        for d in r["docs"]
+        for line in _cite(d).splitlines()
+        if re.search(r"\d", line)
+    ]
+    prompt = EXTRACT_PROMPT.format(
+        computation=step["query"], evidence="\n".join(lines[:80]) or "(none)"
+    )
     try:
         ops = llm().with_structured_output(Operands).invoke(prompt)
         calc = calculate(ops.op, ops.a, ops.b, ops.years)
@@ -371,7 +385,9 @@ def synthesizer(state: AgentState) -> dict:
         status = "" if r["sufficient"] else " (retrieval found no sufficient evidence)"
         blocks.append(f"Sub-question: {r['query']}{status}\n" + "\n".join(chunks))
     evidence = "\n\n".join(blocks) or "(none)"
-    prompt = SYNTH_PROMPT.format(question=_question(state), evidence=evidence)
+    prompt = SYNTH_PROMPT.format(
+        corpus=corpus_summary(), question=_question(state), evidence=evidence
+    )
     reply = llm().invoke(prompt)
     return {"messages": [reply], "final_answer": reply.content}
 
