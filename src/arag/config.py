@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 20
     rerank_top_n: int = 6
 
+    max_rewrites: int = 2
     max_replans: int = 1
     max_subtasks: int = 4
     request_timeout_s: float = 180.0
