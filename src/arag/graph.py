@@ -15,6 +15,7 @@ from typing_extensions import TypedDict
 
 from arag.llm import llm
 from arag.rag import run_rag
+from arag.retrieval import corpus_summary
 
 
 class AgentState(TypedDict):
@@ -32,17 +33,17 @@ class Route(BaseModel):
 
 ROUTER_PROMPT = """Classify the user message.
 
-'research': asks for facts, figures or content from SEC 10-K filings
-of Apple, Microsoft or Tesla.
+'research': asks for facts, figures or content from the financial
+reports in the knowledge base ({corpus}).
 'direct': greetings, questions about this assistant, or anything
-answerable without the filings.
+answerable without the reports.
 
 Message: {question}"""
 
-DIRECT_PROMPT = """You are a financial-filings assistant covering the
-latest Apple, Microsoft and Tesla 10-K annual reports. Answer briefly.
-If asked what you can do: you answer questions about these filings and
-back every figure with a citation.
+DIRECT_PROMPT = """You are a financial-report assistant. Your knowledge
+base contains these reports: {corpus}. Answer briefly. If asked what
+you can do: you answer questions about these reports and back every
+figure with a citation.
 
 Message: {question}"""
 
@@ -62,13 +63,14 @@ def _question(state: AgentState) -> str:
 
 
 def router(state: AgentState) -> dict:
-    prompt = ROUTER_PROMPT.format(question=_question(state))
+    prompt = ROUTER_PROMPT.format(corpus=corpus_summary(), question=_question(state))
     verdict = llm().with_structured_output(Route).invoke(prompt)
     return {"route": verdict.route}
 
 
 def direct_answer(state: AgentState) -> dict:
-    reply = llm().invoke(DIRECT_PROMPT.format(question=_question(state)))
+    prompt = DIRECT_PROMPT.format(corpus=corpus_summary(), question=_question(state))
+    reply = llm().invoke(prompt)
     return {"messages": [reply], "final_answer": reply.content}
 
 
