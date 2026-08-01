@@ -64,7 +64,6 @@ with st.sidebar:
     st.markdown("### Knowledge base")
     for filing in corpus_summary().split("; "):
         st.markdown(f"- {filing}")
-    upload = st.file_uploader("Attach a screenshot", type=["png", "jpg", "jpeg"])
     if st.button("New conversation"):
         st.session_state.thread_id = str(uuid.uuid4())
         st.session_state.chat = []
@@ -82,12 +81,18 @@ for role, text in st.session_state.chat:
     with st.chat_message(role):
         st.markdown(md(text))
 
-if question := st.chat_input("Ask about the filings…"):
-    st.session_state.chat.append(("user", question))
+if prompt := st.chat_input(
+    "Ask about the filings…", accept_file=True, file_type=["png", "jpg", "jpeg"]
+):
+    question = prompt.text
+    image_b64 = (
+        base64.b64encode(prompt.files[0].getvalue()).decode() if prompt.files else None
+    )
+    shown = question + (" 📎" if image_b64 else "")
+    st.session_state.chat.append(("user", shown))
     with st.chat_message("user"):
-        st.markdown(question)
+        st.markdown(shown)
 
-    image_b64 = base64.b64encode(upload.getvalue()).decode() if upload else None
     turn, config = prepare_turn(question, image_b64, st.session_state.thread_id)
 
     with st.chat_message("assistant"):

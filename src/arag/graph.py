@@ -191,6 +191,8 @@ def _history(state: AgentState, last: int = 6) -> str:
 
 
 def router(state: AgentState) -> dict:
+    if state.get("image"):  # an attached image IS the intent — no LLM needed
+        return {"route": "research"}
     prompt = ROUTER_PROMPT.format(
         corpus=corpus_summary(), history=_history(state), question=_question(state)
     )
