@@ -35,7 +35,7 @@ def corpus_summary() -> str:
     filings = {
         (p.payload["company"], p.payload["ticker"], p.payload["fiscal_year"]) for p in points
     }
-    return ", ".join(f"{c} ({t}) FY{y}" for c, t, y in sorted(filings))
+    return "; ".join(f"{c} ({t}) FY{y}" for c, t, y in sorted(filings))
 
 
 def hybrid_search(query: str, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:

@@ -7,3 +7,4 @@ textColor = "#1C2430"
 
 [server]
 headless = true
+runOnSave = true

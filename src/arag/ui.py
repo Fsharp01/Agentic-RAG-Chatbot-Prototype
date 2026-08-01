@@ -14,6 +14,7 @@ st.markdown(
     """<style>
     @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@600&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono&display=swap');
     html, body, [class*="st-"] { font-family: 'IBM Plex Sans', sans-serif; }
+    [data-testid="stIconMaterial"] { font-family: 'Material Symbols Rounded' !important; }
     h1 { font-family: 'IBM Plex Serif', serif; letter-spacing: -0.01em; }
     [data-testid="stChatMessage"] { border-left: 2px solid #E8E4DC; padding-left: 1rem; }
     [data-testid="stChatMessage"] p { font-variant-numeric: tabular-nums; }
@@ -61,7 +62,7 @@ if "thread_id" not in st.session_state:
 
 with st.sidebar:
     st.markdown("### Knowledge base")
-    for filing in corpus_summary().split(", "):
+    for filing in corpus_summary().split("; "):
         st.markdown(f"- {filing}")
     upload = st.file_uploader("Attach a screenshot", type=["png", "jpg", "jpeg"])
     if st.button("New conversation"):
