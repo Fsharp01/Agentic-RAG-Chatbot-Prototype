@@ -4,6 +4,7 @@ Pure retrieval: no web fallback here. On failure it returns sufficient=False
 and lets the caller (main graph's validator) decide what to do.
 """
 
+from functools import lru_cache
 from typing import Any, Literal
 
 from langchain_ollama import ChatOllama
@@ -50,12 +51,22 @@ Query: {query}
 
 Rewrite it as a better search query: expand financial jargon, name the
 likely 10-K section wording (e.g. 'net sales', 'total revenue', 'risk
-factors'), keep company names and years. Always output a search query,
-even for unclear input — never ask for clarification."""
+factors'), keep company names and years. Never invent years, companies
+or facts absent from the query. Always output a search query, even for
+unclear input — never ask for clarification."""
 
 
+@lru_cache(maxsize=1)
 def _llm() -> ChatOllama:
-    return ChatOllama(model=settings.llm_model, base_url=settings.ollama_base_url, temperature=0)
+    # reasoning=False: gemma4 thinking mode costs ~5x latency on quick judgment calls
+    return ChatOllama(
+        model=settings.llm_model,
+        base_url=settings.ollama_base_url,
+        temperature=0,
+        reasoning=False,
+        keep_alive="30m",
+        num_predict=512,
+    )
 
 
 def retrieve(state: RagState) -> dict:
