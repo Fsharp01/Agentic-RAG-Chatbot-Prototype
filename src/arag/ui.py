@@ -101,10 +101,10 @@ if prompt := st.chat_input(
         with st.status("Working…", expanded=True) as status:
             for update in agent_graph.stream(turn, config, stream_mode="updates"):
                 for node, data in update.items():
-                    status.update(label=STEP_LABELS.get(node, node))
+                    status.update(label=STEP_LABELS.get(node, node), expanded=True)
                     if line := describe(node, data or {}):
                         st.markdown(line)
-            status.update(label="done", state="complete")
+            status.update(label="done", state="complete", expanded=True)
         answer = agent_graph.get_state(config).values["final_answer"]
         st.markdown(md(answer))
     st.session_state.chat.append(("assistant", answer))
