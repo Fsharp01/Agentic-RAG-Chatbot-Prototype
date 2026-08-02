@@ -41,7 +41,11 @@ START → router ──┤                                                      
 - **router** — structured-output classification (`direct` | `research`); image presence is
   detected deterministically, no LLM call.
 - **read_image** — Gemma 4 vision transcribes an uploaded screenshot (tables → labeled rows)
-  into evidence usable by planning, retrieval and calculation.
+  into evidence usable by planning, retrieval and calculation. Chosen from observed user
+  behavior: pasting a screenshot (a table from a report, a chart from a deck) is the fastest
+  way to fill a knowledge gap mid-conversation — far quicker than transcribing figures by
+  hand. Extracted figures are cross-checkable against the corpus, which suits an audit-minded
+  audience.
 - **planner** — decomposes the question into typed steps (`retrieve` | `calculate`) with
   optional ticker/fiscal-year filters; corpus-aware (the filing list is read from the index,
   never hardcoded).
@@ -66,10 +70,13 @@ retrieve (hybrid dense+sparse, RRF fusion, metadata filters)
 Pure retrieval: no fallback logic inside — on failure it returns `sufficient=false` and lets
 the validator decide.
 
-> **Descoped: web-search fallback.** A keyless web-search tool (validator `gap` verdict →
-> search step) was built and passed its eval case, but manual testing showed the 4B
-> gap-vs-bad judgment misfired often enough that the feature cost more trust than it added
-> capability — so it was removed. The `gap` verdict, its natural integration hook, remains. Own state schema; independently invocable (`run_rag`).
+> **Descoped: web-search fallback.** A keyless web-search tool was built for a narrow,
+> deliberate purpose: information *relevant to the corpus but outside it in time* — fiscal
+> years newer than the ingested filings, current market data — triggered by the validator's
+> `gap` verdict, never as general-purpose search. It passed its eval case, but manual
+> testing showed the 4B gap-vs-bad judgment misfired often enough that the feature cost
+> more trust than it added capability — so it was removed. The `gap` verdict, its natural
+> integration hook, remains. Own state schema; independently invocable (`run_rag`).
 
 ### Model & embedding choices
 

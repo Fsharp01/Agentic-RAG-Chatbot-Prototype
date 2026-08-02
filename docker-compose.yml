@@ -7,9 +7,7 @@ services:
     ports:
       - "8501:8501"
     environment:
-      ARAG_OLLAMA_BASE_URL: http://ollama:11434
-    volumes:
-      - hf-cache:/root/.cache/huggingface # BGE-M3 downloads once, survives rebuilds
+      ARAG_OLLAMA_BASE_URL: ${ARAG_OLLAMA_BASE_URL:-http://ollama:11434}
     depends_on:
       - ollama
 
@@ -19,5 +17,4 @@ services:
       - ollama-models:/root/.ollama
 
 volumes:
-  hf-cache:
   ollama-models:
