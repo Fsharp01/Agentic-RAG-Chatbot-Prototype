@@ -3,6 +3,24 @@
 An agentic RAG prototype over SEC 10-K annual reports (Apple FY2025, Microsoft FY2026,
 Tesla FY2025), built with LangGraph, Gemma 4 E4B and BGE-M3 — fully local, no paid APIs.
 
+## Requirements at a glance
+
+Each task requirement, in the brief's order — what was built and where it is detailed:
+
+| Requirement | Delivered | Details |
+|---|---|---|
+| Problem choice + justification (relevance, user need, why agentic) | 10-K analysis for analysts/auditors: exact cited figures + computed answers | [Problem & motivation](#problem--motivation) |
+| Agentic workflow, ≥ 5 nodes, autonomous decisions, decomposition, state | **7-node** main graph: router & validator decide (conditional routing / `Command`), planner decomposes, parallel execution via `Send`, reducer-managed state | [Architecture](#architecture) |
+| ≥ 2 tools, ≥ 1 non-retrieval | **3 tools**: RAG retrieval, **calculator** (non-retrieval, formula-traced), **read_image** (non-retrieval, multimodal) | [Main graph](#main-graph-7-nodes) |
+| Dedicated RAG subgraph, callable, not counted in the 5 | `rag.py`: retrieve → grade → rewrite loop, own state schema, independently invocable | [RAG subgraph](#rag-subgraph-separate-callable-not-counted-above) |
+| Free-choice text data source, quality processing, scalable integration | 3 SEC 10-K PDFs; NFKC + table-aware extraction; drop-in corpus (metadata parsed from cover pages) | [Data & ingestion](#data--ingestion) |
+| Local open-source LLM, no paid APIs, trade-offs justified | `gemma4:e4b` via Ollama; measured trade-offs (thinking mode 5.4× latency, temp 0) | [Model choices](#model--embedding-choices) |
+| Streamlit UI showing the agent's main steps | Chat UI with live node-by-node step panel, image attach, per-thread memory | [UI](#ui) |
+| Containerized, Dockerfile mandatory, compose bonus | Self-contained image (code + index + embedder); `ui` + `ollama` compose services | [Docker](#docker) |
+| Functional eval, 10–20 questions, down to node level | 13 questions, **13/13**, per-node checks (router accuracy, numeric exactness), 3 measured iterations | [Evaluation](#evaluation) |
+| Load test 50–200 queries: latency, bottleneck, 1–2 optimizations | 60 queries, p50 13.2 s / p95 28.0 s, per-node time attribution, 3 measured optimizations | [Load test](#load-test--bottleneck-analysis) |
+| README: problem, architecture + decisions, results, install guide | this document | — |
+
 ## Problem & motivation
 
 10-K filings are the primary source of truth for company financials: dense (100–300 pages),
@@ -107,6 +125,16 @@ Hard-won processing details (both silently degrade retrieval if missed):
 - Fiscal calendars differ per company (Microsoft's FY2026 = Jul 2025–Jun 2026): every chunk
   carries `fiscal_year` + `period_end` metadata, and the planner resolves "latest fiscal
   year" per company from the corpus list.
+
+## UI
+
+Streamlit chat (`make ui`, or the `ui` compose service). The requirement to "show the
+agent's main steps" is met literally: every turn streams the graph's node updates
+(`stream_mode="updates"`) into a live status panel — the route decision, the plan with its
+typed steps, each tool execution with document counts and sufficiency, validator verdicts
+and retries — before the final cited answer renders. Images attach directly in the chat
+input; each conversation is a checkpointer thread (follow-ups like "and for Microsoft?"
+resolve from history), and "New conversation" starts a fresh thread.
 
 ## Evaluation
 
