@@ -109,8 +109,10 @@ exactly one step. Comparisons need one step per company and per year.
 Each query must be self-contained (name the company and metric). Set
 ticker and fiscal_year filters only with values from the knowledge base
 list; omit them if unsure. For any arithmetic on retrieved figures
-(growth, change, ratio, margin, CAGR) add ONE 'calculate' step
-describing the computation — never compute numbers yourself. If the
+(difference, growth, change, ratio, margin, CAGR, sum, average) add ONE
+'calculate' step describing the computation — never compute numbers
+yourself, and never plan a 'retrieve' step for a computed value: a
+difference or a growth rate is not printed in any filing. If the
 content extracted from the user's image already contains every figure
 needed, plan NO retrieve steps — only the calculate step(s) over those
 figures. Resolve references like "it" or "that company" from the
@@ -121,6 +123,12 @@ to fiscal 2024?" becomes:
 1. action=retrieve, query="Acme total revenue fiscal 2024", ticker="ACME", fiscal_year=2024
 2. action=retrieve, query="Acme total revenue fiscal 2023", ticker="ACME"
 3. action=calculate, query="percentage change of Acme total revenue from fiscal 2023 to fiscal 2024"
+
+Example — "What is the difference between Acme's and Globex's fiscal
+2024 revenue?" becomes:
+1. action=retrieve, query="Acme total revenue fiscal 2024", ticker="ACME", fiscal_year=2024
+2. action=retrieve, query="Globex total revenue fiscal 2024", ticker="GLBX", fiscal_year=2024
+3. action=calculate, query="difference between Acme and Globex total revenue for fiscal 2024"
 
 Conversation so far:
 {history}

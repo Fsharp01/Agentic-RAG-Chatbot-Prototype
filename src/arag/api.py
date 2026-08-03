@@ -39,8 +39,19 @@ def describe(node: str, data: dict) -> str | None:
         return f"**plan**\n{steps}"
     if node == "execute_step":
         r = data["step_results"][0]
-        outcome = f"{len(r['docs'])} docs, sufficient={r['sufficient']}"
-        return f"**{r['action']}** “{r['query'][:70]}” → {outcome}"
+        head = f"**{r['action']}** “{r['query'][:70]}”"
+        if r["action"] == "calculate":
+            if r["sufficient"] and r["docs"]:
+                return f"{head}\n  → `{r['docs'][0]['text']}`"
+            return f"{head}\n  → failed: {r.get('error', 'no operands extracted')}"
+        lines = [f"{head} → {len(r['docs'])} docs, sufficient={r['sufficient']}"]
+        if (used := r.get("query_used")) and used != r["query"]:
+            lines.append(f"  rewritten → “{used[:70]}”")
+        if srcs := ", ".join(
+            f"{d['ticker']} FY{d['fiscal_year']} {d['section']}" for d in r["docs"][:4]
+        ):
+            lines.append(f"  sources: {srcs}")
+        return "\n".join(lines)
     if node == "read_image":
         return "**image** → extracted content added to evidence"
     if node == "validator":
