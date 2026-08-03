@@ -22,5 +22,9 @@ class Settings(BaseSettings):
     max_subtasks: int = 6
     request_timeout_s: float = 180.0
 
+    # startup checks (see preflight.py); ARAG_UI_PORT is read by docker compose, not here
+    auto_pull: bool = False
+    preflight_timeout_s: float = 90.0
+
 
 settings = Settings()

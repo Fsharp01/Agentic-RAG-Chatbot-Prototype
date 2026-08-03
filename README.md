@@ -16,7 +16,7 @@ Each task requirement, in the brief's order — what was built and where it is d
 | Free-choice text data source, quality processing, scalable integration | 3 SEC 10-K PDFs; NFKC + table-aware extraction; drop-in corpus (metadata parsed from cover pages) | [Data & ingestion](#data--ingestion) |
 | Local open-source LLM, no paid APIs, trade-offs justified | `gemma4:e4b` via Ollama; measured trade-offs (thinking mode 5.4× latency, temp 0) | [Model choices](#model--embedding-choices) |
 | Streamlit UI showing the agent's main steps | Chat UI with live node-by-node step panel, image attach, per-thread memory | [UI](#ui) |
-| Containerized, Dockerfile mandatory, compose bonus | Self-contained image (code + index + embedder); `ui` + `ollama` compose services | [Docker](#docker) |
+| Containerized, Dockerfile mandatory, compose bonus | Separate `ui` / `api` images + `ollama`; index built during the image build; weights pulled into volumes; startup checks | [Docker](#docker) |
 | Functional eval, 10–20 questions, down to node level | 13 questions, **13/13**, per-node checks (router accuracy, numeric exactness), 3 measured iterations | [Evaluation](#evaluation) |
 | Load test 50–200 queries: latency, bottleneck, 1–2 optimizations | 60 queries, p50 13.2 s / p95 28.0 s, per-node time attribution, 3 measured optimizations | [Load test](#load-test--bottleneck-analysis) |
 | README: problem, architecture + decisions, results, install guide | this document | — |
@@ -102,7 +102,7 @@ the validator decide.
 |---|---|---|
 | LLM | `gemma4:e4b` (Ollama) | 4.5B effective / 8B params: fits 16GB unified memory; native tool calling; multimodal (image input); 128K context. Thinking mode **disabled** for judgment calls — measured 5.4× latency cost (16.6s → 3.1s per grading call) for marginal quality gain. temperature=0. |
 | Embedder | BGE-M3 | Dense (1024-d) **and** sparse lexical weights from one model → hybrid retrieval via Qdrant RRF fusion. Financial queries hinge on exact terms ("net sales", ticker names) where dense-only retrieval is weak. |
-| Vector store | Qdrant, embedded mode | File-backed, in-process — no DB service. The ingested index (9.5 MB) is committed, so the app answers immediately after clone; `make ingest` reproduces it from the PDFs. Trade-off: single-process access. |
+| Vector store | Qdrant, embedded mode | File-backed, in-process — no DB service. The index (10 MB) is built from the committed PDFs during the image build, so it is never stale relative to the corpus; `make ingest` reproduces it locally. Trade-off: single-process access, which the api/ui split contains to one service. |
 | Structured output everywhere | `with_structured_output` (Pydantic) | Routing/grading decisions are constrained JSON choices — far more reliable at 4B than free-form agent loops. Deterministic guards catch degenerate outputs (e.g. empty plans fall back to single-step retrieval). |
 
 ### Data & ingestion
@@ -224,16 +224,71 @@ make loadtest           # 60-query load test
 ### Docker
 
 ```bash
-make up                 # builds and starts ui + ollama (docker compose up --build -d)
-make pull-model         # one-time: pull gemma4:e4b into the ollama volume (~10 GB)
+make up          # builds both images, ingests the corpus, pulls the models, serves
 ```
 
-Fully containerized: `ui` (Streamlit + graph + embedded Qdrant) and `ollama` services.
-**macOS note:** Docker has no Metal GPU passthrough, so the containerized Ollama runs
-CPU-only — functional but slow. For native speed on a Mac, run Ollama on the host and point
-the container at it: `ARAG_OLLAMA_BASE_URL=http://host.docker.internal:11434`. On a Linux
-host with GPU the same compose file runs accelerated. The container image installs CPU-only
-torch wheels (the CUDA stack would add ~4 GB of unusable layers on macOS).
+That is the whole setup. Nothing to run by hand: the build ingests `data/raw/` into the
+index, and on first start the backend pulls the LLM into the `ollama-models` volume and the
+embedder into `hf-cache`. Both survive rebuilds, and `ARAG_LLM_MODEL` /
+`ARAG_EMBEDDING_MODEL` can be swapped without rebuilding. First run downloads ~12 GB of
+weights and takes a while — `make logs` shows the progress.
+
+Three services, frontend separated from backend:
+
+| Service | Image | Holds |
+|---|---|---|
+| `ui` | 630 MB | Streamlit only — talks to the API over HTTP, no torch, no index |
+| `api` | 1.8 GB | agent graph, retrieval, embedded Qdrant index, CPU-only torch |
+| `ollama` | upstream | the LLM weights |
+
+The API is a real service, published on `${ARAG_API_PORT:-8001}`: `GET /health`,
+`GET /corpus`, `POST /chat` streaming the graph node by node over SSE (`/docs` for the
+schema). The UI consumes that stream, so its live step panel is the same as before while it
+knows nothing about the graph's state shape.
+
+The `api` container runs startup checks before serving, so a missing piece is a readable
+line rather than a failure on the first question:
+
+```
+[1/4]  ollama reachable................. ok
+[2/4]  model gemma4:e4b................. ok (9.6 GB)
+[3/4]  embedder......................... ok (BAAI/bge-m3)
+[4/4]  index............................ ok (790 chunks, 3 filings)
+        - Apple Inc (AAPL) FY2025
+        - MICROSOFT CORPORATION (MSFT) FY2026
+        - Tesla, Inc (TSLA) FY2025
+```
+
+The same problems surface in the browser, so the UI never answers with a traceback.
+`make logs` follows them, `make check` re-runs them against a live container, and
+`ARAG_AUTO_PULL=0` reports a missing LLM instead of pulling it.
+
+**Ports already taken?** Both host ports are overridable; the containers always serve 8501
+and 8000:
+
+```bash
+ARAG_UI_PORT=8600 ARAG_API_PORT=8123 make up      # → http://localhost:8600
+```
+
+**Build time.** Ingestion runs during the image build on CPU: ~7 min for the three filings.
+The embedder is pulled for that step and dropped in the same layer, so it never reaches the
+image. Swapping the corpus means dropping PDFs into `data/raw/` and rebuilding.
+
+**GPU is automatic.** `make up` checks for the nvidia container runtime and applies
+`docker-compose.gpu.yml` when it is there; without it the stack runs the same, with the LLM
+on CPU. Force either way with `ARAG_GPU=1 make up` / `ARAG_GPU=0 make up`. The difference is
+large — the same question measured **55 s** on GPU against **6m39** on CPU — so check the
+line `gpu: yes` that `make up` prints if answers feel slow, and confirm placement with:
+
+```bash
+docker compose exec ollama ollama ps    # size_vram > 0 means it is on the GPU
+```
+
+**macOS note:** Docker has no Metal GPU passthrough, so the containerized Ollama is CPU-only
+there. For native speed on a Mac, run Ollama on the host and point the backend at it:
+`ARAG_OLLAMA_BASE_URL=http://host.docker.internal:11434`. Both images install CPU-only torch
+wheels regardless (the CUDA stack adds ~2.9 GB of layers neither container uses — only
+Ollama touches the GPU).
 
 ### Configuration
 

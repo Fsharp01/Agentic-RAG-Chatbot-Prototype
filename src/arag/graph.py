@@ -1,4 +1,4 @@
-"""Main agent graph.
+r"""Main agent graph.
 
 router -> direct
        -> planner -> execute_step (parallel via Send) -> validator -> synthesizer

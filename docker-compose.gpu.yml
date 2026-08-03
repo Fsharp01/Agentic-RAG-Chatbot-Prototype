@@ -1,0 +1,11 @@
+# Overlay applied automatically by the Makefile when the nvidia container runtime is
+# present. Without it the stack still runs — the LLM just serves from CPU.
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

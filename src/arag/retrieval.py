@@ -1,5 +1,6 @@
 """Hybrid dense+sparse search over the embedded Qdrant index."""
 
+import os
 import threading
 from functools import lru_cache
 from typing import Any
@@ -11,11 +12,28 @@ from arag.config import settings
 _embed_lock = threading.Lock()  # torch model is not thread-safe under parallel workers
 
 
+def embedder_path(download: bool = False) -> str:
+    """Local directory of the embedding model; raises if absent and download is False.
+
+    Loading by repo id would revalidate the snapshot against huggingface.co on every
+    start — slow, and impossible offline. Resolving to a path keeps serving local.
+    """
+    if os.path.isdir(settings.embedding_model):
+        return settings.embedding_model
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(
+        settings.embedding_model,
+        ignore_patterns=["onnx/*", "*.onnx", "imgs/*"],
+        local_files_only=not download,
+    )
+
+
 @lru_cache(maxsize=1)
 def _embedder():
     from FlagEmbedding import BGEM3FlagModel  # deferred: heavy import
 
-    return BGEM3FlagModel(settings.embedding_model, normalize_embeddings=True)
+    return BGEM3FlagModel(embedder_path(), normalize_embeddings=True)
 
 
 @lru_cache(maxsize=1)

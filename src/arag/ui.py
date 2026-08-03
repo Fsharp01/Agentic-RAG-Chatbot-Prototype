@@ -1,12 +1,15 @@
-"""Streamlit chat UI. Run with: make ui (or streamlit run src/arag/ui.py)"""
+"""Streamlit chat UI. Talks to the API over HTTP only — no graph, no index, no torch."""
 
 import base64
+import json
+import os
 import uuid
+from collections.abc import Iterator
 
+import httpx
 import streamlit as st
 
-from arag.graph import agent_graph, prepare_turn
-from arag.retrieval import corpus_summary
+API_URL = os.environ.get("ARAG_API_URL", "http://localhost:8000")
 
 st.set_page_config(page_title="10-K Analyst", page_icon="§", layout="centered")
 
@@ -26,46 +29,47 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-STEP_LABELS = {
-    "router": "routing",
-    "read_image": "reading image",
-    "planner": "planning",
-    "execute_step": "executing",
-    "dispatcher": "scheduling",
-    "validator": "validating",
-    "synthesizer": "writing answer",
-    "direct": "answering",
-}
+
+def stream_chat(question: str, image: str | None, thread_id: str) -> Iterator[tuple[str, dict]]:
+    """Yield (event, payload) from the API's SSE stream."""
+    payload = {"question": question, "image": image, "thread_id": thread_id}
+    with httpx.stream("POST", f"{API_URL}/chat", json=payload, timeout=600.0) as response:
+        response.raise_for_status()
+        event = "message"
+        for line in response.iter_lines():
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                yield event, json.loads(line[5:].strip())
 
 
-def describe(node: str, data: dict) -> str | None:
-    if node == "router":
-        return f"**route** → {data.get('route')}"
-    if node == "planner":
-        steps = "\n".join(
-            f"  {i}. `{s.get('action', 'retrieve')}` {s['query']}"
-            for i, s in enumerate(data.get("plan", []), 1)
+@st.cache_data(ttl=15)
+def api_status() -> tuple[str | None, list[str]]:
+    """(problem message, filings). A dead API is itself the problem."""
+    try:
+        health = httpx.get(f"{API_URL}/health", timeout=10.0).json()
+        filings = httpx.get(f"{API_URL}/corpus", timeout=30.0).json().get("filings", [])
+        return health.get("problem"), filings
+    except Exception:
+        return (
+            f"**Backend not ready** at `{API_URL}` — on a first run it is still "
+            "downloading the models. `make logs` shows the progress.",
+            [],
         )
-        return f"**plan**\n{steps}"
-    if node == "execute_step":
-        r = data["step_results"][0]
-        outcome = f"{len(r['docs'])} docs, sufficient={r['sufficient']}"
-        return f"**{r['action']}** “{r['query'][:70]}” → {outcome}"
-    if node == "read_image":
-        return "**image** → extracted content added to evidence"
-    if node == "validator":
-        return "**validator** → " + ("retrying" if data else "ok")
-    return None
 
 
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.chat = []
 
+problem, filings = api_status()
+
 with st.sidebar:
     st.markdown("### Knowledge base")
-    for filing in corpus_summary().split("; "):
+    for filing in filings:
         st.markdown(f"- {filing}")
+    if not filings:
+        st.warning("corpus unavailable")
     if st.button("New conversation"):
         st.session_state.thread_id = str(uuid.uuid4())
         st.session_state.chat = []
@@ -73,6 +77,9 @@ with st.sidebar:
 
 st.title("10-K Analyst")
 st.caption("Agentic RAG over annual reports — every figure cited, every calculation shown.")
+
+if problem:
+    st.error(problem, icon=":material/error:")
 
 
 def md(text: str) -> str:
@@ -93,16 +100,27 @@ if prompt := st.chat_input(
     with st.chat_message("user"):
         st.markdown(shown)
 
-    turn, config = prepare_turn(question, image_b64, st.session_state.thread_id)
-
     with st.chat_message("assistant"):
+        answer = None
         with st.status("Working…", expanded=True) as status:
-            for update in agent_graph.stream(turn, config, stream_mode="updates"):
-                for node, data in update.items():
-                    status.update(label=STEP_LABELS.get(node, node), expanded=True)
-                    if line := describe(node, data or {}):
-                        st.markdown(line)
-            status.update(label="done", state="complete", expanded=True)
-        answer = agent_graph.get_state(config).values["final_answer"]
+            try:
+                for event, data in stream_chat(question, image_b64, st.session_state.thread_id):
+                    if event == "node":
+                        status.update(label=data["label"], expanded=True)
+                        if data.get("line"):
+                            st.markdown(data["line"])
+                    elif event == "answer":
+                        answer = data["answer"]
+                    elif event == "error":
+                        status.update(label="failed", state="error", expanded=False)
+                        api_status.clear()
+                        st.error(data["error"], icon=":material/error:")
+                        st.stop()
+                status.update(label="done", state="complete", expanded=True)
+            except Exception as exc:
+                status.update(label="failed", state="error", expanded=False)
+                api_status.clear()
+                st.error(f"**Cannot reach the API** at `{API_URL}` — {exc}")
+                st.stop()
         st.markdown(md(answer))
     st.session_state.chat.append(("assistant", answer))

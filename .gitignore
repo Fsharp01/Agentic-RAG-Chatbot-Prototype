@@ -10,8 +10,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# corpus PDFs and the embedded qdrant index are committed on purpose:
-# clone-and-run reproducibility; `make ingest` rebuilds the index from data/raw/
+# the corpus PDFs are committed; the qdrant index is not — it is derived,
+# built from data/raw/ during the docker build (or by `make ingest` locally)
+data/qdrant/
 
 # env & editor
 .env

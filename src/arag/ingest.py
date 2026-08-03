@@ -157,7 +157,9 @@ def build_chunks() -> list[dict[str, Any]]:
 def embed(texts: list[str]) -> tuple[list[list[float]], list[dict[str, float]]]:
     from FlagEmbedding import BGEM3FlagModel  # deferred: heavy import
 
-    model = BGEM3FlagModel(settings.embedding_model, normalize_embeddings=True)
+    from arag.retrieval import embedder_path
+
+    model = BGEM3FlagModel(embedder_path(download=True), normalize_embeddings=True)
     out = model.encode(texts, batch_size=8, return_dense=True, return_sparse=True)
     return out["dense_vecs"].tolist(), out["lexical_weights"]
 

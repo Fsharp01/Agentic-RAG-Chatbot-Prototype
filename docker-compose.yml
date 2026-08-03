@@ -1,20 +1,49 @@
-# Fully containerized stack. First run: make pull-model (downloads gemma4:e4b into the
-# ollama volume). On macOS the ollama container is CPU-only (no Metal in Docker) — for
-# native speed run Ollama on the host and set ARAG_OLLAMA_BASE_URL=http://host.docker.internal:11434
+# Three services, nothing to set up by hand: `docker compose up --build -d` builds the
+# index from the corpus, pulls the LLM into the ollama volume and the embedder into
+# hf-cache, then serves. First run downloads ~12 GB of weights; `make logs` shows it.
+# On macOS the ollama container is CPU-only (no Metal in Docker) — for native speed run
+# Ollama on the host and set ARAG_OLLAMA_BASE_URL=http://host.docker.internal:11434
 services:
   ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    ports:
+      # ARAG_UI_PORT=8600 docker compose up -d
+      - "${ARAG_UI_PORT:-8501}:8501"
+    environment:
+      ARAG_API_URL: http://api:8000
+    depends_on:
+      - api
+
+  api:
     build: .
     ports:
-      - "8501:8501"
+      # published so the backend is usable on its own (docs at /docs); the ui does not
+      # need it — it reaches the api over the compose network
+      - "${ARAG_API_PORT:-8001}:8000"
     environment:
       ARAG_OLLAMA_BASE_URL: ${ARAG_OLLAMA_BASE_URL:-http://ollama:11434}
+      ARAG_AUTO_PULL: ${ARAG_AUTO_PULL:-1} # 0 to be told the pull command instead
+      ARAG_UI_PORT: ${ARAG_UI_PORT:-8501}
+    volumes:
+      - hf-cache:/models/hf # embedder downloads here on first start, like gemma in ollama's
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
 
   ollama:
     image: ollama/ollama:latest
     volumes:
       - ollama-models:/root/.ollama
+    healthcheck:
+      # same binary that serves the API — no curl/wget in the image
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   ollama-models:
+  hf-cache:

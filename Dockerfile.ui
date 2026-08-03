@@ -1,0 +1,20 @@
+# Frontend: Streamlit only. No torch, no index, no model weights — it just calls the API.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /app
+# file watcher off: nothing to hot-reload in a container, and it logs a traceback
+# per module it cannot import
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1 \
+    STREAMLIT_SERVER_FILE_WATCHER_TYPE=none
+
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev --extra ui
+
+COPY src ./src
+COPY .streamlit ./.streamlit
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra ui
+
+EXPOSE 8501
+CMD [".venv/bin/streamlit", "run", "src/arag/ui.py", \
+     "--server.port=8501", "--server.address=0.0.0.0"]
