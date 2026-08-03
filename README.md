@@ -3,6 +3,51 @@
 An agentic RAG prototype over SEC 10-K annual reports (Apple FY2025, Microsoft FY2026,
 Tesla FY2025), built with LangGraph, Gemma 4 E4B and BGE-M3 — fully local, no paid APIs.
 
+## Quick start
+
+The only prerequisite is Docker with Compose. No Python, no Ollama install, no model
+downloads by hand — one command brings up all three services and everything they need.
+
+```bash
+make up                        # use this: plain compose skips the GPU overlay (see below)
+```
+
+Then open **http://localhost:8501** and ask *"What was Apple's net sales in FY2025?"*
+
+### What that command actually does
+
+| # | Stage | What happens |
+|---|---|---|
+| 1 | build `api` | installs deps, then **ingests `data/raw/` into a Qdrant index baked into the image**: PDF → NFKC normalization → table detection → section-aware chunks → BGE-M3 dense+sparse vectors (~7 min on CPU) |
+| 2 | build `ui` | Streamlit only — no torch, no index, no weights |
+| 3 | start `ollama` | a healthcheck gates the `api` until the model server answers |
+| 4 | start `api` | pulls `gemma4:e4b` into the `ollama-models` volume and BGE-M3 into `hf-cache` (~12 GB on a first run, connection-bound), runs four startup checks, serves `:8000` |
+| 5 | start `ui` | serves `:8501` and talks to the API over HTTP |
+
+`make logs` follows all of it. Later runs skip almost all of this: the weights live in named
+volumes and the index is already inside the `api` image, so startup is seconds.
+
+If a step fails you get a readable line rather than a broken first question — see
+[startup checks](#docker). To run it without Docker, see
+[Local development](#local-development-without-docker).
+
+### Why the index is built instead of committed
+
+Qdrant runs in embedded, file-backed mode here, so `data/qdrant/` **could** simply be
+committed and shipped with the repo — and an earlier revision of this project did exactly
+that. It is now derived instead: ingestion runs during the `api` image build, and the
+directory is gitignored.
+
+The reason is staleness. A committed index silently drifts from `data/raw/` — nothing in the
+repo proves the vectors match the PDFs, and a corpus change that skips a re-ingest is
+invisible until an answer cites a document that is no longer there. Building it during the
+image build makes the index correct by construction: the vectors *are* the corpus that
+ships. It also keeps a ~10 MB binary blob out of the git history.
+
+The trade-off is ~7 minutes of build time, paid once per corpus change. In exchange, "add a
+filing" is the whole workflow — drop a PDF into `data/raw/`, rebuild — with no artifact to
+regenerate and re-commit by hand. `make ingest` does the same thing locally.
+
 ## Requirements at a glance
 
 Each task requirement, in the brief's order — what was built and where it is detailed:
@@ -10,12 +55,12 @@ Each task requirement, in the brief's order — what was built and where it is d
 | Requirement | Delivered | Details |
 |---|---|---|
 | Problem choice + justification (relevance, user need, why agentic) | 10-K analysis for analysts/auditors: exact cited figures + computed answers | [Problem & motivation](#problem--motivation) |
-| Agentic workflow, ≥ 5 nodes, autonomous decisions, decomposition, state | **7-node** main graph: router & validator decide (conditional routing / `Command`), planner decomposes, parallel execution via `Send`, reducer-managed state | [Architecture](#architecture) |
-| ≥ 2 tools, ≥ 1 non-retrieval | **3 tools**: RAG retrieval, **calculator** (non-retrieval, formula-traced), **read_image** (non-retrieval, multimodal) | [Main graph](#main-graph-7-nodes) |
+| Agentic workflow, ≥ 5 nodes, autonomous decisions, decomposition, state | **8-node** main graph: router & validator decide (conditional routing / `Command`), planner decomposes, parallel execution via `Send`, reducer-managed state | [Architecture](#architecture) |
+| ≥ 2 tools, ≥ 1 non-retrieval | **3 tools**: RAG retrieval, **calculator** (non-retrieval, formula-traced), **read_image** (non-retrieval, multimodal) | [Main graph](#main-graph-8-nodes) |
 | Dedicated RAG subgraph, callable, not counted in the 5 | `rag.py`: retrieve → grade → rewrite loop, own state schema, independently invocable | [RAG subgraph](#rag-subgraph-separate-callable-not-counted-above) |
 | Free-choice text data source, quality processing, scalable integration | 3 SEC 10-K PDFs; NFKC + table-aware extraction; drop-in corpus (metadata parsed from cover pages) | [Data & ingestion](#data--ingestion) |
 | Local open-source LLM, no paid APIs, trade-offs justified | `gemma4:e4b` via Ollama; measured trade-offs (thinking mode 5.4× latency, temp 0) | [Model choices](#model--embedding-choices) |
-| Streamlit UI showing the agent's main steps | Chat UI with live node-by-node step panel, image attach, per-thread memory | [UI](#ui) |
+| Streamlit UI showing the agent's main steps **and the RAG process result** | Live node-by-node panel — route, plan, per-step docs retrieved + grader sufficiency, validator verdict — then the answer citing filing and Item; image attach, per-thread memory | [UI](#ui) |
 | Containerized, Dockerfile mandatory, compose bonus | Separate `ui` / `api` images + `ollama`; index built during the image build; weights pulled into volumes; startup checks | [Docker](#docker) |
 | Functional eval, 10–20 questions, down to node level | 13 questions, **13/13**, per-node checks (router accuracy, numeric exactness), 3 measured iterations | [Evaluation](#evaluation) |
 | Load test 50–200 queries: latency, bottleneck, 1–2 optimizations | 60 queries, p50 13.2 s / p95 28.0 s, per-node time attribution, 3 measured optimizations | [Load test](#load-test--bottleneck-analysis) |
@@ -44,7 +89,7 @@ Why agentic RAG rather than plain RAG:
 
 ## Architecture
 
-### Main graph (7 nodes)
+### Main graph (8 nodes)
 
 ```
                  ┌─ direct ───────────────────────────────────────────────┐
@@ -58,6 +103,8 @@ START → router ──┤                                                      
 
 - **router** — structured-output classification (`direct` | `research`); image presence is
   detected deterministically, no LLM call.
+- **direct** — terminal branch for questions needing no retrieval (greetings, "what can you
+  answer?"): replies from the corpus summary and conversation history, skipping the pipeline.
 - **read_image** — Gemma 4 vision transcribes an uploaded screenshot (tables → labeled rows)
   into evidence usable by planning, retrieval and calculation. Chosen from observed user
   behavior: pasting a screenshot (a table from a report, a chart from a deck) is the fastest
@@ -128,9 +175,10 @@ Hard-won processing details (both silently degrade retrieval if missed):
 
 ## UI
 
-Streamlit chat (`make ui`, or the `ui` compose service). The requirement to "show the
-agent's main steps" is met literally: every turn streams the graph's node updates
-(`stream_mode="updates"`) into a live status panel — the route decision, the plan with its
+Streamlit chat (`make ui`, or the `ui` compose service) — a pure API client, no graph code.
+The requirement to "show the agent's main steps" is met literally: the backend streams the
+graph's node updates (`stream_mode="updates"`) over SSE and the UI renders them into a live
+status panel as they arrive — the route decision, the plan with its
 typed steps, each tool execution with document counts and sufficiency, validator verdicts
 and retries — before the final cited answer renders. Images attach directly in the chat
 input; each conversation is a checkpointer thread (follow-ups like "and for Microsoft?"
@@ -140,7 +188,8 @@ resolve from history), and "New conversation" starts a fresh thread.
 
 13-question eval set (`eval/questions.json`) across five categories: routing, single-fact
 lookup, calculation, comparison, qualitative. Gold numbers verified against
-the source filings. Run: `make eval`.
+the source filings. Run `make eval`: it logs PASS/FAIL per question with the checks that
+fired, then per-category totals and router accuracy, and writes `results/eval.json`.
 
 **Result: 13/13 passed** (router accuracy 13/13). The iteration history is part of the
 methodology — three measured rounds, each driven by failure analysis of the previous:
@@ -173,7 +222,9 @@ Per-node observations from development (smoke tests):
 ## Load test & bottleneck analysis
 
 `make loadtest` — sequential closed-loop, 60 queries sampled from a representative pool,
-per-node time attribution from stream events. Results: `results/loadtest.json`.
+per-node time attribution from stream events. Every query is logged as it runs and the
+summary below is printed at the end, then written to `results/loadtest.json` (a run
+artifact, regenerated per run, not committed).
 
 Measured on the dev machine (MacBook M4, 16 GB, host Ollama on Metal), 60 queries. Run
 twice — before and after the table-extraction fix — because reliability fixes turned out
@@ -209,29 +260,7 @@ measured optimizations:
 3. **Serve with continuous batching** (vLLM-style) on server hardware — the graph already
    issues parallel requests; only the local single-request server serializes them.
 
-## Running it
-
-Prereqs: [Ollama](https://ollama.com) with `ollama pull gemma4:e4b`, [uv](https://docs.astral.sh/uv/), Python 3.12+.
-
-```bash
-uv sync                 # install
-make ui                 # Streamlit chat at localhost:8501 (host Ollama, Metal-fast)
-make ingest             # optional: rebuild the committed index from data/raw/
-make eval               # functional evaluation
-make loadtest           # 60-query load test
-```
-
-### Docker
-
-```bash
-make up          # builds both images, ingests the corpus, pulls the models, serves
-```
-
-That is the whole setup. Nothing to run by hand: the build ingests `data/raw/` into the
-index, and on first start the backend pulls the LLM into the `ollama-models` volume and the
-embedder into `hf-cache`. Both survive rebuilds, and `ARAG_LLM_MODEL` /
-`ARAG_EMBEDDING_MODEL` can be swapped without rebuilding. First run downloads ~12 GB of
-weights and takes a while — `make logs` shows the progress.
+## Docker
 
 Three services, frontend separated from backend:
 
@@ -240,6 +269,17 @@ Three services, frontend separated from backend:
 | `ui` | 630 MB | Streamlit only — talks to the API over HTTP, no torch, no index |
 | `api` | 1.8 GB | agent graph, retrieval, embedded Qdrant index, CPU-only torch |
 | `ollama` | upstream | the LLM weights |
+
+`make up` is a thin wrapper around `docker compose up --build -d` that adds the GPU overlay
+when the nvidia runtime is present, then follows the api logs. **On a GPU machine, prefer
+`make up`**: plain `docker compose up` never loads `docker-compose.gpu.yml`, so the LLM
+silently serves from CPU and every answer takes minutes instead of seconds. Confirm which
+you got with `docker compose exec ollama ollama ps` — the `PROCESSOR` column must read GPU.
+
+Weights are pulled at runtime into named volumes rather than baked into the images, so they
+survive rebuilds and `ARAG_LLM_MODEL` / `ARAG_EMBEDDING_MODEL` can be swapped without
+rebuilding anything. The index is the opposite — baked in at build time, for the reasons in
+[Why the index is built](#why-the-index-is-built-instead-of-committed).
 
 The API is a real service, published on `${ARAG_API_PORT:-8001}`: `GET /health`,
 `GET /corpus`, `POST /chat` streaming the graph node by node over SSE (`/docs` for the
@@ -290,7 +330,29 @@ there. For native speed on a Mac, run Ollama on the host and point the backend a
 wheels regardless (the CUDA stack adds ~2.9 GB of layers neither container uses — only
 Ollama touches the GPU).
 
-### Configuration
+## Local development (without Docker)
+
+Prereqs: [Ollama](https://ollama.com) with `ollama pull gemma4:e4b`,
+[uv](https://docs.astral.sh/uv/), Python 3.12+.
+
+Frontend and backend are two processes locally, exactly as they are two images in Docker —
+so `make api` first, `make ui` in a second terminal. `make ingest` is required once: the
+index is derived, not committed.
+
+```bash
+uv sync                 # install
+make ingest             # build the index from data/raw/ (~7 min, CPU)
+make api                # backend on localhost:8000 — startup checks, then serves (/docs)
+make ui                 # Streamlit chat on localhost:8501, second terminal
+make eval               # functional evaluation (drives the graph directly, no api needed)
+make loadtest           # 60-query load test (same)
+```
+
+The UI finds the backend at `ARAG_API_URL` (default `http://localhost:8000`); if it is not
+up yet the chat says so instead of failing on the first question. On a Mac this path is
+much faster than Docker, since host Ollama uses Metal.
+
+## Configuration
 
 All knobs are `ARAG_*` environment variables with working defaults — see
 [.env.example](.env.example).
@@ -307,8 +369,10 @@ src/arag/
   llm.py         # single Ollama chat model (thinking off, temp 0, pinned)
   evaluate.py    # eval runner
   loadtest.py    # load test runner
-  ui.py          # Streamlit chat with live agent-step visibility
+  api.py         # FastAPI backend: /health, /corpus, /chat (SSE node stream)
+  preflight.py   # startup checks (ollama, model, embedder, index)
+  ui.py          # Streamlit chat with live agent-step visibility — API client only
 eval/questions.json
 data/raw/        # the three 10-K PDFs (corpus, committed)
-data/qdrant/     # embedded vector index (committed; rebuilt by make ingest)
+data/qdrant/     # embedded vector index (derived, gitignored; make ingest / docker build)
 ```
