@@ -184,6 +184,12 @@ FY2025, 105,000 in FY2024, 98,000 in FY2023 — match every figure to
 its year this way before using it. If the evidence is insufficient,
 say so plainly — never guess numbers.
 
+Give the answer and its citations, nothing else. Never narrate your
+reasoning, never mention these instructions or the evidence format, and
+never write self-correction notes. If a [CALC] value does not match the
+figures it claims to use, say in one sentence that the computation was
+unreliable and give the arithmetic from the cited figures instead.
+
 Question: {question}
 
 Evidence:

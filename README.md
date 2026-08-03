@@ -62,7 +62,7 @@ Each task requirement, in the brief's order — what was built and where it is d
 | Local open-source LLM, no paid APIs, trade-offs justified | `gemma4:e4b` via Ollama; measured trade-offs (thinking mode 5.4× latency, temp 0) | [Model choices](#model--embedding-choices) |
 | Streamlit UI showing the agent's main steps **and the RAG process result** | Live node-by-node panel — route, plan, per-step docs retrieved + grader sufficiency, validator verdict — then the answer citing filing and Item; image attach, per-thread memory | [UI](#ui) |
 | Containerized, Dockerfile mandatory, compose bonus | Separate `ui` / `api` images + `ollama`; index built during the image build; weights pulled into volumes; startup checks | [Docker](#docker) |
-| Functional eval, 10–20 questions, down to node level | 13 questions, **13/13**, per-node checks (router accuracy, numeric exactness), 3 measured iterations | [Evaluation](#evaluation) |
+| Functional eval, 10–20 questions, down to node level | 13 questions, **11–12/13 over two runs** (router accuracy 13/13), stable vs flaky failures separated and root-caused | [Evaluation](#evaluation) |
 | Load test 50–200 queries: latency, bottleneck, 1–2 optimizations | 60 queries, p50 13.2 s / p95 28.0 s, per-node time attribution, 3 measured optimizations | [Load test](#load-test--bottleneck-analysis) |
 | README: problem, architecture + decisions, results, install guide | this document | — |
 
@@ -191,8 +191,31 @@ lookup, calculation, comparison, qualitative. Gold numbers verified against
 the source filings. Run `make eval`: it logs PASS/FAIL per question with the checks that
 fired, then per-category totals and router accuracy, and writes `results/eval.json`.
 
-**Result: 13/13 passed** (router accuracy 13/13). The iteration history is part of the
-methodology — three measured rounds, each driven by failure analysis of the previous:
+**Result: 11/13 and 12/13 over two runs** of the current code (NVIDIA DGX Spark, CUDA),
+router accuracy 13/13 in both. Running it twice was deliberate — one score cannot tell a
+broken question from an unstable one:
+
+| | run 1 | run 2 | reading |
+|---|---|---|---|
+| overall | 11/13 | 12/13 | 11 questions pass in both |
+| `calc-2` Tesla revenue change | FAIL | PASS | **flaky** — retrieval variance, not arithmetic |
+| `calc-3` iPhone share of net sales | FAIL | FAIL | **stable failure**, root-caused below |
+| router accuracy | 13/13 | 13/13 | stable |
+
+`calc-2` is worth reading closely. Retrieval missed Tesla's revenue table, and the system
+declined to answer instead of inventing a figure — the designed behaviour, scored identically
+to a wrong answer. The suite measures "did the gold number appear", so an honest refusal and
+a hallucination are indistinguishable to it. That is a limitation of the scoring, not of the
+run, and fixing it means scoring refusals as their own outcome.
+
+An earlier round scored 13/13 on Apple Silicon (Metal), before the planner prompt gained its
+`difference`/`sum`/`average` triggers. Two variables moved at once — prompt and inference
+backend, and greedy decoding is not bit-identical across CUDA and Metal — so that number is
+not comparable to these. The figures above are the ones that correspond to the code in this
+repository.
+
+The development history is part of the methodology — three measured rounds on Apple Silicon,
+each driven by failure analysis of the previous:
 
 | Category | Run 1 | Run 2 | Run 3 | Fix applied |
 |---|---|---|---|---|
@@ -218,6 +241,65 @@ Per-node observations from development (smoke tests):
   `sufficient=false`, no hallucinated answer.
 - The self-correction loop was verified live: a failed calculation (missing operand) is
   retried automatically after the validator's remedial retrieval supplies the evidence.
+
+## Known limitations
+
+One failure is stable and reproducible across runs. It is documented rather than papered
+over, because the cause is in how the data is represented, not in the prompt.
+
+**A 10-K labels several different tables the same way.** Apple reports net sales twice over:
+once broken down by product, once by geographic segment. Both are introduced as "net sales",
+both are wide, and both carry three fiscal years side by side:
+
+```
+by product     iPhone   $ 209,586  4 %  $ 201,183  — %  $ 200,583
+by geography   Americas $ 178,353  7 %  $ 167,045  3 %  $ 162,560
+```
+
+Chunking flattens each table into text and keeps the row label, but nothing records *which
+breakdown the row came from*. To the retriever and to the operand extractor, a chunk holding
+the geography table is every bit as much "Apple net sales" as the product one.
+
+`calc-3` is where that bites. Asked what share of Apple's FY2025 net sales came from the
+iPhone, the plan, the operation and the divisor are all correct — the dividend is not:
+
+```
+(167,045 / 416,161) * 100 = 40.14 %      # answered — Americas, FY2024
+(209,586 / 416,161) * 100 = 50.36 %      # correct  — iPhone, FY2025
+```
+
+Both axes wrong at once: the geographic breakdown instead of the product one, and the prior
+year instead of the current one. The same class appears in cross-metric arithmetic — asked
+for the difference between Microsoft's net income and revenue, the calculator received
+`133,749 − 101,832`, two year columns of a single cash-flow row.
+
+This is not a prompt bug. The distinction the model needed — product table vs geography
+table — was destroyed at ingestion, and no instruction can recover information the chunk no
+longer carries. Prompting lowers the failure rate; it cannot fix it. Single-metric arithmetic
+across years (`calc-1`, `calc-2`) works, because there only one table is in play.
+
+**The fix is to keep what flattening throws away.** Ingestion already detects tables and
+reads their column headers; it also sees the caption above them ("net sales by reportable
+segment"). That is enough to emit numeric facts as structured metadata —
+`(ticker, fiscal_year, breakdown, metric, value)`, where `breakdown` distinguishes the
+product table from the geographic one — alongside the text chunks. Operand selection then
+becomes a lookup over typed fields: *iPhone, product breakdown, FY2025* resolves to exactly
+one number or to none. The model's only job is naming the metric, never parsing digits out
+of a flattened row, and the calculator's inputs become auditable — which is the point for
+the users this is built for.
+
+Three smaller ones:
+
+- **Retrieval is not deterministic run to run.** `calc-2` failed one run and passed the next
+  on identical inputs. When it misses, the system refuses rather than guessing — the right
+  failure mode, but it means a single eval run understates or overstates the score.
+- **The `gap` verdict does not reach the synthesizer.** The validator can judge a question
+  unanswerable from the corpus, but the verdict is not carried in state, so the honest-refusal
+  wording only triggers when retrieval returned nothing at all. The validator can likewise
+  return `ok` after a remedial retrieval that came back `sufficient=false`.
+- **The eval set exercises `pct_change` and `margin` only** — not `diff`, `sum` or `avg` —
+  and has no image or out-of-corpus question. Passing it says less about the multimodal and
+  refusal paths than about retrieval and single-metric calculation.
 
 ## Load test & bottleneck analysis
 
